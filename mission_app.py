@@ -204,8 +204,8 @@ class MissionApp:
                 self.events.put((event, operation()))
             except ValueError as error:
                 self.events.put(('error', str(error)))
-            except Exception:
-                self.events.put(('error', 'Operasi gagal dan tidak dicoba ulang.'))
+            except Exception as error:
+                self.events.put(('error', f'Operasi gagal ({type(error).__name__}): {str(error)[:200]}. Tidak dicoba ulang.'))
         threading.Thread(target=worker, daemon=False).start()
 
     def login(self):
@@ -381,7 +381,11 @@ class MissionApp:
             return
         game, source = self.game, self.hunt_source.get()
         def operation():
-            return game.hunting_targets() if source == 'Hunting House' else game.eudemon_targets()
+            try:
+                targets = game.hunting_targets() if source == 'Hunting House' else game.eudemon_targets()
+                return {'targets': targets}
+            except ValueError as error:
+                return {'targets': [], 'error': str(error)}
         self.status.set(f'Membaca target {source}...')
         self.launch(operation, 'hunt_targets')
 
@@ -493,20 +497,22 @@ class MissionApp:
                     self.table.yview_moveto(1)
                     continue
                 if kind == 'hunt_targets':
-                    self.hunt_options = data
-                    self.hunt_target_choice.configure(values=[hunt_label(t) for t in data])
-                    self.hunt_target.set(hunt_label(data[0]) if data else 'Tidak ada target')
+                    targets = data.get('targets', []) if isinstance(data, dict) else data
+                    error = data.get('error') if isinstance(data, dict) else None
+                    self.hunt_options = targets
+                    self.hunt_target_choice.configure(values=[hunt_label(t) for t in targets])
+                    self.hunt_target.set(hunt_label(targets[0]) if targets else 'Tidak ada target')
                     self.busy = self.running = False
                     self.spinner.stop()
                     self.update_controls()
-                    if not data:
-                        self.status.set('Server tidak memberi target hunting.')
+                    if not targets:
+                        self.status.set(f'Login berhasil; target hunting belum bisa dimuat: {error or "tidak ada target dari server"}. Ganti sumber untuk coba lagi.')
                         continue
-                    material = data[0].get('material')
+                    material = targets[0].get('material')
                     if isinstance(material, int):
-                        self.status.set(f'{len(data)} target Hunting House dimuat · Kari Badge {material}x (Easy 5, Hard 10 per berburu).')
+                        self.status.set(f'{len(targets)} target Hunting House dimuat · Kari Badge {material}x (Easy 5, Hard 10 per berburu).')
                     else:
-                        self.status.set(f'{len(data)} target Eudemon dimuat · total sisa {sum(t.get("tries", 0) for t in data)}x.')
+                        self.status.set(f'{len(targets)} target Eudemon dimuat · total sisa {sum(t.get("tries", 0) for t in targets)}x.')
                     continue
                 if kind == 'clear':
                     left = xp_remaining(data['level'], data['xp'])

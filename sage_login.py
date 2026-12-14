@@ -4,12 +4,15 @@ import hashlib
 import math
 from pathlib import Path
 
+from curl_cffi import requests
+
 from sage_api import CLIENT_VERSION, call, encrypt_password, load_library
 
 LOGIN_METHOD = "8zLnZM6RWY6oyPtW.OEHngO93Iyg6"
 CHARACTERS_METHOD = "8zLnZM6RWY6oyPtW.gxhgIpd77uOV"
 VERSION_METHOD = "8zLnZM6RWY6oyPtW.8s2Ta7Ceejaj"
 CLIENT_HASH = "b93529e58e4118ee13a67809f776390c18d8eac5cd8d67822ddf72cf403c4d5d"
+CLIENT_URL = "https://ns-assets.ninjasage.id/static/releases/cdn/assets/NinjaSage.swf"
 
 
 def int32(value):
@@ -45,10 +48,24 @@ def login_arguments(username, password, challenge, size, levels):
 
 
 def client_size():
+    """Verifikasi berkas klien; unduh sekali bila belum ada (file ini tidak ikut repo)."""
     path = Path(__file__).parent / '.investigasi' / 'NinjaSage.swf'
-    data = path.read_bytes()
+    data = path.read_bytes() if path.is_file() else b''
     if hashlib.sha256(data).hexdigest() != CLIENT_HASH:
-        raise ValueError('Berkas klien tidak cocok; login dibatalkan')
+        try:
+            response = requests.get(CLIENT_URL, impersonate='chrome', timeout=120)
+            response.raise_for_status()
+            fresh = response.content
+        except Exception as error:
+            raise ValueError(f'Berkas klien .investigasi/NinjaSage.swf tidak ada dan gagal diunduh ({type(error).__name__}); login dibatalkan') from None
+        if hashlib.sha256(fresh).hexdigest() != CLIENT_HASH:
+            raise ValueError('Berkas klien di server tidak cocok dengan hash yang diharapkan; login dibatalkan')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(fresh)
+        except OSError:
+            pass
+        data = fresh
     return len(data)
 
 
