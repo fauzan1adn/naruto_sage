@@ -1,0 +1,10 @@
+# Local runtime and generated files
+.runtime/
+__pycache__/
+*.pyc
+daily-clears.json
+nul
+
+# Large/local binaries and inspected game client
+.investigasi/
+mesa/
