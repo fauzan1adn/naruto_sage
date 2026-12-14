@@ -174,6 +174,7 @@ class MissionApp:
         logs.rowconfigure(1, weight=1)
         logs.columnconfigure(0, weight=1)
         ttk.Label(logs, text='LOG PER CLEAR', font=('Segoe UI', 11, 'bold')).grid(row=0, sticky='w', pady=(0, 8))
+        ttk.Button(logs, text='Bersihkan Log', command=self.clear_log).grid(row=0, column=1, sticky='e', padx=(0, 8), pady=(0, 8))
         columns = ('clear', 'mission', 'seconds', 'xpGain', 'goldGain', 'level', 'xp', 'gold')
         self.table = ttk.Treeview(logs, columns=columns, show='headings', height=10)
         for key, label, width in zip(columns, ('Clear', 'Mission', 'Detik API', '+XP', '+Gold', 'Level', 'Sisa XP', 'Saldo gold'), (50, 260, 95, 75, 75, 60, 100, 100)):
@@ -457,6 +458,10 @@ class MissionApp:
         ready = idle and self.game and self.selected and self.game.usable
         self.start_button.configure(state='normal' if ready else 'disabled')
         self.stop_button.configure(state='normal' if self.running and not self.stop_event.is_set() else 'disabled')
+
+    def clear_log(self):
+        self.table.delete(*self.table.get_children())
+        self.status.set('Log dibersihkan.')
 
     def poll(self):
         while True:
