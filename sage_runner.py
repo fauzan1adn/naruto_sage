@@ -61,6 +61,15 @@ EUDEMON_FINISH = 'GNxtbr40DTfVVzci.woRENzcRDAAK'
 HUNT_MAX = 40
 
 
+def _is_rate_limited(value):
+    """Server throttling shows up as 429 / 'rate limit' anywhere in the rejection."""
+    try:
+        text = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(value)
+    return '429' in text or 'rate limit' in text.lower()
+
+
 def _text(value):
     """AMF may deliver strings as ByteArray; normalize for hashing and display."""
     if hasattr(value, 'getvalue'):
@@ -233,6 +242,8 @@ class MissionRunner:
             result = call(method, arguments)
             if isinstance(result, dict) and result.get('status') == 1:
                 return result
+            if _is_rate_limited(result):
+                raise MissionUnavailable('Server membatasi permintaan hunting (429)', rate_limited=True)
             detail = result.get('result') or result.get('error') or result.get('status') if isinstance(result, dict) else result
         raise ValueError(f'Status hunting ditolak server: {detail!r}')
 
@@ -284,7 +295,8 @@ class MissionRunner:
         started = call(start, [identifier, value, session])
         if not (isinstance(started, dict) and started.get('status') == 1):
             detail = started.get('result') or started.get('error') or started.get('status') if isinstance(started, dict) else started
-            raise MissionUnavailable(f"Server menolak {target['name']} (respons: {detail!r})")
+            raise MissionUnavailable(f"Server menolak {target['name']} (respons: {detail!r})",
+                                     rate_limited=_is_rate_limited(started))
         code = _text(started.get('code'))
         if not code:
             raise ValueError('Kode battle hunting tidak valid; tidak dicoba ulang')
@@ -300,6 +312,8 @@ class MissionRunner:
         result = call(finish, [identifier, value, code, signature, session, self._metadata()])
         if not (isinstance(result, dict) and result.get('status') == 1):
             detail = result.get('result') or result.get('error') or result.get('status') if isinstance(result, dict) else result
+            if _is_rate_limited(result):
+                raise ValueError(f"Server membatasi finish {target['name']} (429); hasil belum pasti, cek klien resmi")
             raise ValueError(f"Hasil {target['name']} belum terkonfirmasi ({detail!r}); cek klien resmi")
         after = self.client.load_character(identifier)['character_data']
         self.usable = True
@@ -316,8 +330,19 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
     When every reachable boss is at 0x the bot waits for the reset and starts over.
     """
     completed, xp, gold = 0, 0, 0
+    delay = RATE_LIMIT_DELAY
     while not stop_event.is_set():
-        targets = sorted(game.eudemon_targets(), key=lambda target: target.get('level', 0))
+        try:
+            targets = sorted(game.eudemon_targets(), key=lambda target: target.get('level', 0))
+        except MissionUnavailable as throttled:
+            if not throttled.rate_limited:
+                raise
+            emit('status', f'{throttled}; menunggu {delay} detik lalu membaca status lagi...')
+            if stop_event.wait(delay):
+                break
+            delay = min(delay * 2, RATE_LIMIT_MAX)
+            continue
+        delay = RATE_LIMIT_DELAY
         emit('auto_targets', targets)
         level = int(game.character['character_level'])
         for target in targets:
@@ -337,6 +362,12 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
                 try:
                     result = game.hunt(target, emit)
                 except MissionUnavailable as refusal:
+                    if refusal.rate_limited:
+                        emit('status', f"{refusal}; menunggu {delay} detik lalu coba lagi...")
+                        if stop_event.wait(delay):
+                            break
+                        delay = min(delay * 2, RATE_LIMIT_MAX)
+                        continue
                     emit('status', f"{target['name']}: {refusal}. Lanjut boss berikutnya.")
                     target['tries'] = 0
                     break
@@ -344,6 +375,7 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
                     reason = f"Berhenti: {failure}"
                     emit('status', reason)
                     return {'completed': completed, 'xpGained': xp, 'goldGained': gold, 'stopped': False, 'reason': reason}
+                delay = RATE_LIMIT_DELAY
                 completed += 1
                 xp += result.get('xpGained', 0)
                 gold += result.get('goldGained', 0)
@@ -358,7 +390,12 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
         while not stop_event.is_set():
             if stop_event.wait(poll_seconds):
                 break
-            fresh = game.eudemon_targets()
+            try:
+                fresh = game.eudemon_targets()
+            except MissionUnavailable as throttled:
+                if not throttled.rate_limited:
+                    raise
+                continue
             if any(target.get('tries', 0) > 0 and target.get('level', 0) <= level for target in fresh):
                 emit('status', 'Jatah Eudemon tersedia lagi; lanjut dari boss level terendah.')
                 break
@@ -420,11 +457,18 @@ def hunt_loop(game, target, stop_event, emit):
     else:
         limit = HUNT_MAX
     limit = max(0, min(limit, HUNT_MAX))
+    delay = RATE_LIMIT_DELAY
     while not stop_event.is_set() and completed < limit:
         emit('status', f"Berburu {target['name']} ({completed + 1}/{limit})...")
         try:
             result = game.hunt(target, emit)
         except MissionUnavailable as refusal:
+            if refusal.rate_limited:
+                emit('status', f"{refusal}; menunggu {delay} detik lalu coba lagi...")
+                if stop_event.wait(delay):
+                    break
+                delay = min(delay * 2, RATE_LIMIT_MAX)
+                continue
             error = str(refusal)
             emit('status', f"{error}. Berhenti; jatah/material habis atau sesi ditolak.")
             break
@@ -432,6 +476,7 @@ def hunt_loop(game, target, stop_event, emit):
             error = str(failure)
             emit('status', f"Berhenti: {error}")
             break
+        delay = RATE_LIMIT_DELAY
         completed += 1
         xp += result.get('xpGained', 0)
         gold += result.get('goldGained', 0)

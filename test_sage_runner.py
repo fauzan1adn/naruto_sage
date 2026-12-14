@@ -506,6 +506,39 @@ class HuntTest(unittest.TestCase):
         self.assertEqual(result['completed'], 1)
         self.assertTrue(any(kind == 'status' and 'menunggu reset' in data for kind, data in events))
 
+    @patch('sage_runner.RATE_LIMIT_DELAY', 0)
+    def test_hunt_loop_waits_through_rate_limit(self):
+        from sage_runner import MissionUnavailable, hunt_loop
+        game = Mock()
+        game.hunt.side_effect = [MissionUnavailable('429 rate limit', rate_limited=True),
+                                 {'name': 'Zone 1 Easy', 'xpGained': 5, 'goldGained': 6}]
+        target = {'kind': 'hunting', 'name': 'Zone 1 Easy', 'value': 1, 'material': 5, 'cost': 5}
+        events = []
+        result = hunt_loop(game, target, threading.Event(), lambda kind, data: events.append((kind, data)))
+        self.assertEqual(result['completed'], 1)
+        self.assertTrue(any(kind == 'status' and 'menunggu' in data for kind, data in events))
+
+    @patch('sage_runner.RATE_LIMIT_DELAY', 0)
+    def test_auto_eudemon_retries_rate_limited_start(self):
+        from sage_runner import MissionUnavailable, eudemon_auto
+        stop = threading.Event()
+        game = Mock(character={'character_level': 10})
+        game.eudemon_targets.return_value = [{'kind': 'eudemon', 'name': 'Kamaitachi · Lv 10', 'level': 10,
+                                             'tries': 1, 'value': 0, 'enemies': ['ene_460']}]
+        calls = {'n': 0}
+        def hunt(target, emit=None):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                raise MissionUnavailable('429 rate limit', rate_limited=True)
+            stop.set()
+            return {'name': target['name']}
+        game.hunt.side_effect = hunt
+        events = []
+        result = eudemon_auto(game, stop, lambda kind, data: events.append((kind, data)), poll_seconds=0)
+        self.assertEqual(result['completed'], 1)
+        self.assertEqual(result['reason'], '')
+        self.assertTrue(any(kind == 'status' and 'menunggu' in data for kind, data in events))
+
     def test_hunt_loop_stops_when_server_refuses(self):
         from sage_runner import MissionUnavailable, hunt_loop
         game = Mock()
