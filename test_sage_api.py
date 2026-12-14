@@ -48,6 +48,19 @@ class VersionCheckTest(unittest.TestCase):
         with patch('sage_api.requests.get', return_value=Response()):
             self.assertEqual([m['id'] for m in sage_api.load_missions()], ['msn_1'])
 
+    def test_encrypted_response_is_unpadded(self):
+        from Crypto.Util.Padding import pad
+        def field(value):
+            plain = json.dumps(value).encode()
+            return 'nsge:' + AES.new(sage_api.RESPONSE_KEY, AES.MODE_ECB).encrypt(pad(plain, 16)).hex()
+        decoded = sage_api.decode_response({'status': field(1), 'seed': field(1797250686), 'key': field('abc')})
+        self.assertEqual(decoded, {'status': 1, 'seed': 1797250686, 'key': 'abc'})
+
+    def test_legacy_nul_terminated_field_still_decodes(self):
+        plain = json.dumps('false').encode().ljust(16, b'\x00')
+        value = 'nsge:' + AES.new(sage_api.RESPONSE_KEY, AES.MODE_ECB).encrypt(plain).hex()
+        self.assertEqual(sage_api.decode_response(value), 'false')
+
     def test_version_request_and_response(self):
         envelope = remoting.Envelope(amfVersion=pyamf.AMF3)
         envelope['/1'] = remoting.Response({'status': 1})

@@ -51,14 +51,27 @@ def load_library():
             if isinstance(m, dict)]
 
 
+RESPONSE_KEY = b"jGgkblI4cPe@w*M5"
+
+
+def _decrypt_value(value):
+    """AES-ECB response field. The server now pads with PKCS#7; older replies used NUL."""
+    plain = AES.new(RESPONSE_KEY, AES.MODE_ECB).decrypt(bytes.fromhex(value.replace("nsge:", "")))
+    pad = plain[-1] if plain else 0
+    if 1 <= pad <= 16 and plain.endswith(bytes([pad]) * pad):
+        plain = plain[:-pad]
+    else:
+        plain = plain.rstrip(b"\x00")
+    text = plain.decode("utf-8")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
 def decode_response(value):
-    if isinstance(value, str) and value.startswith("nsge:"):
-        raw = bytes.fromhex(value[5:])
-        plain = AES.new(b"jGgkblI4cPe@w*M5", AES.MODE_ECB).decrypt(raw).split(b"\x00", 1)[0].decode("utf-8")
-        try:
-            return json.loads(plain)
-        except json.JSONDecodeError:
-            return plain
+    if isinstance(value, str) and "nsge:" in value:
+        return _decrypt_value(value)
     if isinstance(value, list):
         return [decode_response(item) for item in value]
     if isinstance(value, dict):
