@@ -262,7 +262,7 @@ class MissionRunner:
         for index, boss in enumerate(load_eudemon_bosses()):
             left = int(tries[index]) if index < len(tries) and tries[index].strip().isdigit() else 0
             targets.append({'kind': 'eudemon', 'value': boss.get('num', index), 'enemies': boss['id'], 'tries': left,
-                            'name': f"{boss.get('name')} · Lv {boss.get('lvl')}"})
+                            'level': int(boss.get('lvl', 0)), 'name': f"{boss.get('name')} · Lv {boss.get('lvl')}"})
         return targets
 
     def _hunt_signature(self, target, code):
@@ -308,6 +308,58 @@ class MissionRunner:
                 'xp': after['character_xp'], 'gold': after['character_gold'], 'reward': rewards,
                 'xpGained': int(after['character_xp']) - int(before['character_xp']),
                 'goldGained': int(after['character_gold']) - int(before['character_gold'])}
+
+
+def eudemon_auto(game, stop_event, emit, poll_seconds=300):
+    """Farm Eudemon bosses from the lowest level until tries run out or a level gate is hit.
+
+    When every reachable boss is at 0x the bot waits for the reset and starts over.
+    """
+    completed, xp, gold = 0, 0, 0
+    while not stop_event.is_set():
+        targets = sorted(game.eudemon_targets(), key=lambda target: target.get('level', 0))
+        level = int(game.character['character_level'])
+        for target in targets:
+            if stop_event.is_set():
+                break
+            if target.get('level', 0) > level:
+                if target.get('tries', 0) > 0:
+                    reason = f"Level belum cukup: {target['name']} butuh Lv {target['level']}, karakter Lv {level}. Bot berhenti."
+                    emit('status', reason)
+                    return {'completed': completed, 'xpGained': xp, 'goldGained': gold, 'stopped': False, 'reason': reason}
+                continue
+            if target.get('tries', 0) <= 0:
+                emit('status', f"{target['name']}: sisa 0x, lanjut boss berikutnya.")
+                continue
+            while target['tries'] > 0 and not stop_event.is_set():
+                emit('status', f"Berburu {target['name']} (sisa {target['tries']}x)...")
+                try:
+                    result = game.hunt(target, emit)
+                except MissionUnavailable as refusal:
+                    emit('status', f"{target['name']}: {refusal}. Lanjut boss berikutnya.")
+                    target['tries'] = 0
+                    break
+                except ValueError as failure:
+                    reason = f"Berhenti: {failure}"
+                    emit('status', reason)
+                    return {'completed': completed, 'xpGained': xp, 'goldGained': gold, 'stopped': False, 'reason': reason}
+                completed += 1
+                xp += result.get('xpGained', 0)
+                gold += result.get('goldGained', 0)
+                target['tries'] = max(0, int(target['tries']) - 1)
+                result.update(hunt=completed, remaining=target['tries'])
+                emit('hunt', result)
+        if stop_event.is_set():
+            break
+        emit('status', f"Semua boss Eudemon yang bisa dilawan sudah 0x; menunggu reset (cek tiap {poll_seconds} detik).")
+        while not stop_event.is_set():
+            if stop_event.wait(poll_seconds):
+                break
+            fresh = game.eudemon_targets()
+            if any(target.get('tries', 0) > 0 and target.get('level', 0) <= level for target in fresh):
+                emit('status', 'Jatah Eudemon tersedia lagi; lanjut dari boss level terendah.')
+                break
+    return {'completed': completed, 'xpGained': xp, 'goldGained': gold, 'stopped': stop_event.is_set(), 'reason': ''}
 
 
 def run_loop(game, mission, count, stop_event, emit, missions=None):

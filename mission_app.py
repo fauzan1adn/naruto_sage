@@ -7,7 +7,7 @@ from tkinter import ttk
 
 from sage_exam import SPECIAL_CLASSES, ExamRunner
 from sage_login import SageClient
-from sage_runner import MissionRunner, hunt_label, hunt_loop, run_loop
+from sage_runner import MissionRunner, eudemon_auto, hunt_label, hunt_loop, run_loop
 
 # ExpManager.character_xp from the inspected client: total XP needed at each level.
 CHARACTER_XP = {
@@ -54,8 +54,10 @@ def connect(username, password):
 
 
 class MissionApp:
-    def __init__(self, root, connector=connect, loop_runner=run_loop, exam_runner=ExamRunner, hunt_runner=hunt_loop):
-        self.root, self.connector, self.loop_runner, self.exam_runner, self.hunt_runner = root, connector, loop_runner, exam_runner, hunt_runner
+    def __init__(self, root, connector=connect, loop_runner=run_loop, exam_runner=ExamRunner, hunt_runner=hunt_loop,
+                 auto_runner=eudemon_auto):
+        self.root, self.connector, self.loop_runner, self.exam_runner, self.hunt_runner, self.auto_runner = (
+            root, connector, loop_runner, exam_runner, hunt_runner, auto_runner)
         self.game = None
         self.events = queue.Queue()
         self.stop_event = threading.Event()
@@ -165,6 +167,8 @@ class MissionApp:
         self.hunt_target_choice.grid(row=0, column=2, padx=(0, 8))
         self.hunt_button = ttk.Button(hunt, text='Hunt', command=self.auto_hunt)
         self.hunt_button.grid(row=0, column=3)
+        self.auto_button = ttk.Button(hunt, text='Auto Eudemon', command=self.auto_hunt_eudemon)
+        self.auto_button.grid(row=0, column=4, padx=(8, 0))
         logs = ttk.Frame(outer)
         logs.grid(row=6, sticky='nsew')
         logs.rowconfigure(1, weight=1)
@@ -405,6 +409,15 @@ class MissionApp:
             self.hunt_target_choice.current(index)
             self.hunt_target.set(hunt_label(self.hunt_options[index]))
 
+    def auto_hunt_eudemon(self):
+        if self.busy or not self.game:
+            return
+        self.stop_event.clear()
+        self.running = True
+        self.status.set('Auto Eudemon: mulai dari boss level terendah...')
+        self.launch(lambda: self.auto_runner(self.game, self.stop_event,
+                                            lambda kind, data: self.events.put((kind, data))), 'auto_done')
+
     def request_stop(self):
         if self.running:
             self.stop_event.set()
@@ -435,6 +448,7 @@ class MissionApp:
         self.hunt_source_choice.configure(state='readonly' if idle and self.game else 'disabled')
         self.hunt_target_choice.configure(state='readonly' if idle and self.game and self.hunt_options else 'disabled')
         self.hunt_button.configure(state='normal' if idle and self.game and self.hunt_options else 'disabled')
+        self.auto_button.configure(state='normal' if idle and self.game else 'disabled')
         self.exam_button.configure(state='normal' if idle and self.game else 'disabled')
         ready = idle and self.game and self.selected and self.game.usable
         self.start_button.configure(state='normal' if ready else 'disabled')
@@ -506,6 +520,18 @@ class MissionApp:
                     else:
                         message = f"{name} stage {data['stage']} sudah selesai sebelumnya; pilih stage berikutnya atau Stage {len(data['statuses'])}"
                     self.status.set(f"{message} · {board}.")
+                elif kind == 'auto_done':
+                    self.render_profile()
+                    if data.get('reason'):
+                        message = f"Auto Eudemon berhenti · {data['completed']} berburu · +{data['xpGained']:,} XP, +{data['goldGained']:,} gold. {data['reason']}"
+                    elif data['completed']:
+                        message = (f"Auto Eudemon selesai · {data['completed']} berburu · +{data['xpGained']:,} XP, "
+                                   f"+{data['goldGained']:,} gold.")
+                        if data['stopped']:
+                            message += ' Dihentikan.'
+                    else:
+                        message = 'Auto Eudemon berhenti tanpa berburu; lihat status terakhir.'
+                    self.status.set(message)
                 elif kind == 'hunt_done':
                     self.render_profile()
                     if data['completed']:

@@ -478,6 +478,32 @@ class HuntTest(unittest.TestCase):
         self.assertEqual([data['remaining'] for kind, data in events if kind == 'hunt'], [2, 1, 0])
         self.assertEqual(target['tries'], 0)
 
+    def test_auto_eudemon_stops_at_level_gate(self):
+        from sage_runner import eudemon_auto
+        game = Mock(character={'character_level': 75})
+        game.eudemon_targets.return_value = [
+            {'kind': 'eudemon', 'name': 'Kamaitachi · Lv 10', 'level': 10, 'tries': 2, 'value': 0, 'enemies': ['ene_460']},
+            {'kind': 'eudemon', 'name': 'Infernal Chimera · Lv 80', 'level': 80, 'tries': 3, 'value': 9, 'enemies': ['ene_470']}]
+        game.hunt.side_effect = lambda target, emit=None: {'name': target['name'], 'xpGained': 10, 'goldGained': 20}
+        events = []
+        result = eudemon_auto(game, threading.Event(), lambda kind, data: events.append((kind, data)), poll_seconds=0)
+        self.assertEqual(result['completed'], 2)
+        self.assertIn('Level belum cukup', result['reason'])
+        self.assertEqual(game.hunt.call_count, 2)
+
+    def test_auto_eudemon_waits_then_farms_again(self):
+        from sage_runner import eudemon_auto
+        stop = threading.Event()
+        game = Mock(character={'character_level': 10})
+        fresh = [{'kind': 'eudemon', 'name': 'Kamaitachi · Lv 10', 'level': 10, 'tries': 0, 'value': 0, 'enemies': ['ene_460']}]
+        ready = [dict(fresh[0], tries=1)]
+        game.eudemon_targets.side_effect = [fresh, ready, ready]
+        game.hunt.side_effect = lambda target, emit=None: (stop.set() or {'name': target['name']})
+        events = []
+        result = eudemon_auto(game, stop, lambda kind, data: events.append((kind, data)), poll_seconds=0)
+        self.assertEqual(result['completed'], 1)
+        self.assertTrue(any(kind == 'status' and 'menunggu reset' in data for kind, data in events))
+
     def test_hunt_loop_stops_when_server_refuses(self):
         from sage_runner import MissionUnavailable, hunt_loop
         game = Mock()
