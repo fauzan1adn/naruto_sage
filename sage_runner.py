@@ -318,6 +318,7 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
     completed, xp, gold = 0, 0, 0
     while not stop_event.is_set():
         targets = sorted(game.eudemon_targets(), key=lambda target: target.get('level', 0))
+        emit('auto_targets', targets)
         level = int(game.character['character_level'])
         for target in targets:
             if stop_event.is_set():
@@ -349,6 +350,8 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
                 target['tries'] = max(0, int(target['tries']) - 1)
                 result.update(hunt=completed, remaining=target['tries'])
                 emit('hunt', result)
+            if not stop_event.is_set() and target.get('tries', 0) <= 0:
+                emit('status', f"{target['name']}: jatah habis (0x). Lanjut boss level berikutnya.")
         if stop_event.is_set():
             break
         emit('status', f"Semua boss Eudemon yang bisa dilawan sudah 0x; menunggu reset (cek tiap {poll_seconds} detik).")

@@ -490,6 +490,8 @@ class HuntTest(unittest.TestCase):
         self.assertEqual(result['completed'], 2)
         self.assertIn('Level belum cukup', result['reason'])
         self.assertEqual(game.hunt.call_count, 2)
+        self.assertEqual(events[0][0], 'auto_targets')
+        self.assertEqual([data['remaining'] for kind, data in events if kind == 'hunt'], [1, 0])
 
     def test_auto_eudemon_waits_then_farms_again(self):
         from sage_runner import eudemon_auto

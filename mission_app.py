@@ -408,12 +408,16 @@ class MissionApp:
         if 0 <= index < len(self.hunt_options):
             self.hunt_target_choice.current(index)
             self.hunt_target.set(hunt_label(self.hunt_options[index]))
+        elif self.hunt_options:
+            self.hunt_target_choice.current(0)
+            self.hunt_target.set(hunt_label(self.hunt_options[0]))
 
     def auto_hunt_eudemon(self):
         if self.busy or not self.game:
             return
         self.stop_event.clear()
         self.running = True
+        self.hunt_source.set('Eudemon')
         self.status.set('Auto Eudemon: mulai dari boss level terendah...')
         self.launch(lambda: self.auto_runner(self.game, self.stop_event,
                                             lambda kind, data: self.events.put((kind, data))), 'auto_done')
@@ -469,6 +473,11 @@ class MissionApp:
                     self.table.insert('', 'end', values=('-', f"{exam_name(data['exam'])} Stage {data['stage']}", '-', '-', '-',
                                                          c.get('character_level', ''), '', c.get('character_gold', '')))
                     self.table.yview_moveto(1)
+                    continue
+                if kind == 'auto_targets':
+                    self.hunt_source.set('Eudemon')
+                    self.hunt_options = data
+                    self.refresh_hunt_labels()
                     continue
                 if kind == 'hunt':
                     suffix = f" (sisa {data['remaining']}x)" if isinstance(data.get('remaining'), int) else ''
