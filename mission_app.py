@@ -1,6 +1,5 @@
 """Native API mission runner with the same loop controls as the Ninja Saga app."""
 
-from collections import deque
 import queue
 import threading
 import tkinter as tk
@@ -63,7 +62,6 @@ class MissionApp:
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.busy = self.running = self.closing = False
-        self.history = deque(maxlen=300)
         self._credentials = None
         self._resume = None
         self._relogin_attempts = 0
@@ -181,21 +179,31 @@ class MissionApp:
         logs.rowconfigure(1, weight=1)
         logs.columnconfigure(0, weight=1)
         ttk.Label(logs, text='LOG PER CLEAR', font=('Segoe UI', 11, 'bold')).grid(row=0, sticky='w', pady=(0, 8))
-        ttk.Button(logs, text='Bersihkan Log', command=self.clear_log).grid(row=0, column=1, sticky='e', padx=(0, 8), pady=(0, 8))
-        ttk.Button(logs, text='Salin Log', command=self.copy_log).grid(row=0, column=2, sticky='e', pady=(0, 8))
+        ttk.Button(logs, text='Bersihkan Log', command=self.clear_log).grid(row=0, column=1, sticky='e', pady=(0, 8))
         columns = ('clear', 'mission', 'seconds', 'xpGain', 'goldGain', 'level', 'xp', 'gold')
         self.table = ttk.Treeview(logs, columns=columns, show='headings', height=10)
         for key, label, width in zip(columns, ('Clear', 'Mission', 'Detik API', '+XP', '+Gold', 'Level', 'Sisa XP', 'Saldo gold'), (50, 260, 95, 75, 75, 60, 100, 100)):
             self.table.heading(key, text=label)
-            self.table.column(key, width=width, minwidth=45, anchor='w' if key == 'mission' else 'e', stretch=key == 'mission')
+            self.table.column(key, width=width, minwidth=45, anchor='w' if key == 'mission' else 'e', stretch=key in ('mission', 'gold'))
         self.table.grid(row=1, sticky='nsew')
         scrollbar = ttk.Scrollbar(logs, orient='vertical', command=self.table.yview)
         scrollbar.grid(row=1, column=1, sticky='ns')
         self.table.configure(yscrollcommand=scrollbar.set)
         ttk.Label(logs, text='Stop menunggu mission aktif dan verifikasi server selesai. Efek battle yang belum didukung dikunci sebelum Start.', style='Muted.TLabel', wraplength=970).grid(row=2, sticky='w', pady=(8, 0))
         self.status = tk.StringVar(value='Masukkan akun untuk mulai. Mission tidak berjalan otomatis setelah login.')
-        self.status.trace_add('write', lambda *args: self.history.append(self.status.get()))
-        ttk.Label(outer, textvariable=self.status, wraplength=950).grid(row=7, sticky='w', pady=(16, 0))
+        status_frame = ttk.Frame(outer)
+        status_frame.grid(row=7, sticky='ew', pady=(16, 0))
+        status_frame.columnconfigure(0, weight=1)
+        self.status_text = tk.Text(status_frame, height=6, wrap='word', relief='flat', borderwidth=0,
+                                   background='#161f2b', foreground='#e5edf5', insertbackground='#e5edf5',
+                                   selectbackground='#31537a', font=('Consolas', 9))
+        self.status_text.grid(row=0, column=0, sticky='nsew')
+        status_scroll = ttk.Scrollbar(status_frame, orient='vertical', command=self.status_text.yview)
+        status_scroll.grid(row=0, column=1, sticky='ns')
+        self.status_text.configure(yscrollcommand=status_scroll.set)
+        self.status_text.insert('end', self.status.get() + '\n')
+        self.status_text.configure(state='disabled')
+        self.status.trace_add('write', self._append_status)
         self.spinner = ttk.Progressbar(outer, mode='indeterminate')
         self.spinner.grid(row=8, sticky='ew', pady=(10, 0))
         root.protocol('WM_DELETE_WINDOW', self.close)
@@ -514,21 +522,11 @@ class MissionApp:
         self.table.delete(*self.table.get_children())
         self.status.set('Log dibersihkan.')
 
-    def log_text(self):
-        columns = ('Clear', 'Mission', 'Detik API', '+XP', '+Gold', 'Level', 'Sisa XP', 'Saldo gold')
-        lines = ['\t'.join(columns)]
-        for item in self.table.get_children():
-            lines.append('\t'.join(str(value) for value in self.table.item(item, 'values')))
-        lines.append('')
-        lines.append('STATUS TERAKHIR')
-        lines.extend(self.history)
-        return '\n'.join(lines)
-
-    def copy_log(self):
-        text = self.log_text()
-        self.root.clipboard_clear()
-        self.root.clipboard_append(text)
-        self.status.set(f'Log disalin ke clipboard ({len(self.table.get_children())} baris + status). Paste ke chat.')
+    def _append_status(self, *args):
+        self.status_text.configure(state='normal')
+        self.status_text.insert('end', self.status.get() + '\n')
+        self.status_text.see('end')
+        self.status_text.configure(state='disabled')
 
     def poll(self):
         while True:

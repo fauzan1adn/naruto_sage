@@ -582,15 +582,12 @@ class LogUiTest(unittest.TestCase):
         root.withdraw()
         return MissionApp(root, loop_runner=Mock(), hunt_runner=Mock(), auto_runner=Mock())
 
-    def test_copy_log_includes_rows_and_status_history(self):
+    def test_status_log_is_readonly_and_selectable(self):
         app = self.app()
-        app.table.insert('', 'end', values=(1, 'Hunt · Kamaitachi', '-', 10, 20, 75, '', 999))
         app.status.set('Hunting selesai · 1 berburu')
-        text = app.log_text()
-        self.assertIn('Hunt · Kamaitachi', text)
+        text = app.status_text.get('1.0', 'end')
         self.assertIn('Hunting selesai · 1 berburu', text)
-        app.copy_log()
-        self.assertIn('Hunt · Kamaitachi', app.root.clipboard_get())
+        self.assertEqual(str(app.status_text['state']), 'disabled')
 
     def test_session_lock_schedules_relogin(self):
         app = self.app()
