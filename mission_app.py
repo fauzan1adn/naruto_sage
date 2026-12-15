@@ -70,7 +70,7 @@ class MissionApp:
         self.selected = None
         self.level_hint = ''
         root.title('Ninja Sage · Mission Runner')
-        root.geometry('1060x800')
+        root.geometry('1060x920')
         root.minsize(900, 650)
         root.configure(background='#101722')
         style = ttk.Style(root)
@@ -178,10 +178,13 @@ class MissionApp:
         logs.grid(row=6, sticky='nsew')
         logs.rowconfigure(1, weight=1)
         logs.columnconfigure(0, weight=1)
-        ttk.Label(logs, text='LOG PER CLEAR', font=('Segoe UI', 11, 'bold')).grid(row=0, sticky='w', pady=(0, 8))
-        ttk.Button(logs, text='Bersihkan Log', command=self.clear_log).grid(row=0, column=1, sticky='e', pady=(0, 8))
+        header = ttk.Frame(logs)
+        header.grid(row=0, column=0, columnspan=2, sticky='ew', pady=(0, 8))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text='LOG PER CLEAR', font=('Segoe UI', 11, 'bold')).grid(row=0, column=0, sticky='w')
+        ttk.Button(header, text='Bersihkan Log', command=self.clear_log).grid(row=0, column=1, sticky='e')
         columns = ('clear', 'mission', 'seconds', 'xpGain', 'goldGain', 'level', 'xp', 'gold')
-        self.table = ttk.Treeview(logs, columns=columns, show='headings', height=10)
+        self.table = ttk.Treeview(logs, columns=columns, show='headings', height=6)
         for key, label, width in zip(columns, ('Clear', 'Mission', 'Detik API', '+XP', '+Gold', 'Level', 'Sisa XP', 'Saldo gold'), (50, 260, 95, 75, 75, 60, 100, 100)):
             self.table.heading(key, text=label)
             self.table.column(key, width=width, minwidth=45, anchor='w' if key == 'mission' else 'e', stretch=key in ('mission', 'gold'))
@@ -192,9 +195,9 @@ class MissionApp:
         ttk.Label(logs, text='Stop menunggu mission aktif dan verifikasi server selesai. Efek battle yang belum didukung dikunci sebelum Start.', style='Muted.TLabel', wraplength=970).grid(row=2, sticky='w', pady=(8, 0))
         self.status = tk.StringVar(value='Masukkan akun untuk mulai. Mission tidak berjalan otomatis setelah login.')
         status_frame = ttk.Frame(outer)
-        status_frame.grid(row=7, sticky='ew', pady=(16, 0))
+        status_frame.grid(row=7, sticky='ew', pady=(8, 0))
         status_frame.columnconfigure(0, weight=1)
-        self.status_text = tk.Text(status_frame, height=6, wrap='word', relief='flat', borderwidth=0,
+        self.status_text = tk.Text(status_frame, height=4, wrap='word', relief='flat', borderwidth=0,
                                    background='#161f2b', foreground='#e5edf5', insertbackground='#e5edf5',
                                    selectbackground='#31537a', font=('Consolas', 9))
         self.status_text.grid(row=0, column=0, sticky='nsew')
@@ -205,7 +208,7 @@ class MissionApp:
         self.status_text.configure(state='disabled')
         self.status.trace_add('write', self._append_status)
         self.spinner = ttk.Progressbar(outer, mode='indeterminate')
-        self.spinner.grid(row=8, sticky='ew', pady=(10, 0))
+        self.spinner.grid(row=8, sticky='ew', pady=(4, 0))
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.update_controls()
         root.after(100, self.poll)
