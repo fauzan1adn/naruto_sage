@@ -572,5 +572,52 @@ class HuntUiTest(unittest.TestCase):
         self.assertEqual(str(app.hunt_target_choice['state']), 'readonly')
 
 
+class LogUiTest(unittest.TestCase):
+    def app(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest('Tk requires a desktop display')
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        return MissionApp(root, loop_runner=Mock(), hunt_runner=Mock(), auto_runner=Mock())
+
+    def test_copy_log_includes_rows_and_status_history(self):
+        app = self.app()
+        app.table.insert('', 'end', values=(1, 'Hunt · Kamaitachi', '-', 10, 20, 75, '', 999))
+        app.status.set('Hunting selesai · 1 berburu')
+        text = app.log_text()
+        self.assertIn('Hunt · Kamaitachi', text)
+        self.assertIn('Hunting selesai · 1 berburu', text)
+        app.copy_log()
+        self.assertIn('Hunt · Kamaitachi', app.root.clipboard_get())
+
+    def test_session_lock_schedules_relogin(self):
+        app = self.app()
+        app._credentials = ('user', 'secret')
+        app.game = Mock(usable=False)
+        app.events.put(('error', 'Sesi tidak dapat diverifikasi setelah Start ditolak; login ulang'))
+        app.poll()
+        self.assertTrue(app._relogin_scheduled)
+        self.assertIn('Login ulang otomatis dalam 10 detik', app.status.get())
+
+    def test_auto_relogin_uses_stored_credentials(self):
+        app = self.app()
+        app._credentials = ('user', 'secret')
+        app.connector = Mock(return_value='GAME')
+        app.auto_relogin()
+        self.assertEqual(app.connector.call_args.args, ('user', 'secret'))
+        self.assertEqual(app._relogin_attempts, 1)
+
+    def test_relogin_stops_after_three_attempts(self):
+        app = self.app()
+        app._credentials = ('user', 'secret')
+        app.connector = Mock()
+        app._relogin_attempts = 3
+        app.auto_relogin()
+        app.connector.assert_not_called()
+        self.assertIn('gagal 3x', app.status.get())
+
+
 if __name__ == '__main__':
     unittest.main()

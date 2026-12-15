@@ -1,5 +1,6 @@
 """Native API mission runner with the same loop controls as the Ninja Saga app."""
 
+from collections import deque
 import queue
 import threading
 import tkinter as tk
@@ -62,6 +63,12 @@ class MissionApp:
         self.events = queue.Queue()
         self.stop_event = threading.Event()
         self.busy = self.running = self.closing = False
+        self.history = deque(maxlen=300)
+        self._credentials = None
+        self._resume = None
+        self._relogin_attempts = 0
+        self._relogin_scheduled = False
+        self._relogin_attempts = 0
         self.selected = None
         self.level_hint = ''
         root.title('Ninja Sage · Mission Runner')
@@ -175,6 +182,7 @@ class MissionApp:
         logs.columnconfigure(0, weight=1)
         ttk.Label(logs, text='LOG PER CLEAR', font=('Segoe UI', 11, 'bold')).grid(row=0, sticky='w', pady=(0, 8))
         ttk.Button(logs, text='Bersihkan Log', command=self.clear_log).grid(row=0, column=1, sticky='e', padx=(0, 8), pady=(0, 8))
+        ttk.Button(logs, text='Salin Log', command=self.copy_log).grid(row=0, column=2, sticky='e', pady=(0, 8))
         columns = ('clear', 'mission', 'seconds', 'xpGain', 'goldGain', 'level', 'xp', 'gold')
         self.table = ttk.Treeview(logs, columns=columns, show='headings', height=10)
         for key, label, width in zip(columns, ('Clear', 'Mission', 'Detik API', '+XP', '+Gold', 'Level', 'Sisa XP', 'Saldo gold'), (50, 260, 95, 75, 75, 60, 100, 100)):
@@ -186,6 +194,7 @@ class MissionApp:
         self.table.configure(yscrollcommand=scrollbar.set)
         ttk.Label(logs, text='Stop menunggu mission aktif dan verifikasi server selesai. Efek battle yang belum didukung dikunci sebelum Start.', style='Muted.TLabel', wraplength=970).grid(row=2, sticky='w', pady=(8, 0))
         self.status = tk.StringVar(value='Masukkan akun untuk mulai. Mission tidak berjalan otomatis setelah login.')
+        self.status.trace_add('write', lambda *args: self.history.append(self.status.get()))
         ttk.Label(outer, textvariable=self.status, wraplength=950).grid(row=7, sticky='w', pady=(16, 0))
         self.spinner = ttk.Progressbar(outer, mode='indeterminate')
         self.spinner.grid(row=8, sticky='ew', pady=(10, 0))
@@ -325,6 +334,7 @@ class MissionApp:
     def start(self):
         if self.busy or not self.game or not self.selected:
             return
+        self._resume = None
         game, mission = self.game, self.selected
         blocked = game.reason(mission)
         if blocked:
@@ -402,8 +412,10 @@ class MissionApp:
             self.status.set(f"Berburu {hunt_label(target)} · Kari Badge {target['material']}x, butuh {target.get('cost', 5)}x...")
         else:
             self.status.set(f"Berburu {hunt_label(target)}...")
-        self.launch(lambda: self.hunt_runner(self.game, target, self.stop_event,
-                                            lambda kind, data: self.events.put((kind, data))), 'hunt_done')
+        operation = lambda: self.hunt_runner(self.game, target, self.stop_event,
+                                             lambda kind, data: self.events.put((kind, data)))
+        self._resume = {'operation': operation, 'event': 'hunt_done'}
+        self.launch(operation, 'hunt_done')
 
     def refresh_hunt_labels(self):
         if not self.hunt_options:
@@ -424,8 +436,43 @@ class MissionApp:
         self.running = True
         self.hunt_source.set('Eudemon')
         self.status.set('Auto Eudemon: mulai dari boss level terendah...')
-        self.launch(lambda: self.auto_runner(self.game, self.stop_event,
-                                            lambda kind, data: self.events.put((kind, data))), 'auto_done')
+        operation = lambda: self.auto_runner(self.game, self.stop_event,
+                                             lambda kind, data: self.events.put((kind, data)))
+        self._resume = {'operation': operation, 'event': 'auto_done'}
+        self.launch(operation, 'auto_done')
+
+    def resume_after_login(self):
+        if not self._resume or not self.game or not self.game.usable or self.busy:
+            return
+        resume = self._resume
+        self._resume = None
+        self.status.set('Sesi pulih; melanjutkan operasi yang terputus...')
+        self.running = True
+        self.launch(resume['operation'], resume['event'])
+
+    def _schedule_relogin(self):
+        if self._relogin_scheduled or not self._credentials:
+            return
+        self._relogin_scheduled = True
+        delay = 10
+        self.status.set(self.status.get() + f' Login ulang otomatis dalam {delay} detik...')
+        self.root.after(delay * 1000, self.auto_relogin)
+
+    def auto_relogin(self):
+        self._relogin_scheduled = False
+        if self.busy:
+            self.root.after(2000, self.auto_relogin)
+            return
+        if not self._credentials:
+            self.status.set('Sesi berakhir dan kredensial tidak tersimpan; login manual.')
+            return
+        if self._relogin_attempts >= 3:
+            self.status.set('Login ulang otomatis gagal 3x; login manual.')
+            return
+        self._relogin_attempts += 1
+        user, secret = self._credentials
+        self.status.set(f'Login ulang otomatis ({self._relogin_attempts}/3) setelah sesi berakhir...')
+        self.launch(lambda: self.connector(user, secret), 'connected')
 
     def request_stop(self):
         if self.running:
@@ -466,6 +513,22 @@ class MissionApp:
     def clear_log(self):
         self.table.delete(*self.table.get_children())
         self.status.set('Log dibersihkan.')
+
+    def log_text(self):
+        columns = ('Clear', 'Mission', 'Detik API', '+XP', '+Gold', 'Level', 'Sisa XP', 'Saldo gold')
+        lines = ['\t'.join(columns)]
+        for item in self.table.get_children():
+            lines.append('\t'.join(str(value) for value in self.table.item(item, 'values')))
+        lines.append('')
+        lines.append('STATUS TERAKHIR')
+        lines.extend(self.history)
+        return '\n'.join(lines)
+
+    def copy_log(self):
+        text = self.log_text()
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.status.set(f'Log disalin ke clipboard ({len(self.table.get_children())} baris + status). Paste ke chat.')
 
     def poll(self):
         while True:
@@ -513,6 +576,7 @@ class MissionApp:
                         self.status.set(f'{len(targets)} target Hunting House dimuat · Kari Badge {material}x (Easy 5, Hard 10 per berburu).')
                     else:
                         self.status.set(f'{len(targets)} target Eudemon dimuat · total sisa {sum(t.get("tries", 0) for t in targets)}x.')
+                    self.resume_after_login()
                     continue
                 if kind == 'clear':
                     left = xp_remaining(data['level'], data['xp'])
@@ -524,6 +588,7 @@ class MissionApp:
                 self.spinner.stop()
                 if kind == 'connected':
                     self.game = data
+                    self._relogin_attempts = 0
                     self.login_frame.grid_remove()
                     self.render_profile(prefer_ready=True)
                     self.status.set('Profil siap. Pilih mission dan mode loop, lalu Start.' if self.selected else 'Profil siap. Lihat alasan mission terkunci di atas.')
@@ -574,12 +639,22 @@ class MissionApp:
                     if uncertain_mission:
                         data += '. Jangan ulang misi. Cek status misi, XP, dan gold di klien resmi.'
                     self.status.set(data)
+                    if ('login ulang' in data or 'Profil berubah' in data or 'Sesi misi terkunci' in data
+                            or (self.game and not self.game.usable)):
+                        self._schedule_relogin()
                     if self.game:
-                        if self.game.client.character:
-                            self.render_profile()
-                        else:
-                            self.profile_text.set('Profil karakter belum aktif')
-                            self.refresh_missions()
+                        try:
+                            if self.game.client.character:
+                                self.render_profile()
+                            else:
+                                self.profile_text.set('Profil karakter belum aktif')
+                                self.refresh_missions()
+                        except Exception:
+                            pass
+                if kind in ('finished', 'exam_done') or (kind in ('hunt_done', 'auto_done') and self.game and self.game.usable):
+                    self._resume = None
+                if kind != 'connected' and self.game and not getattr(self.game, 'usable', True):
+                    self._schedule_relogin()
                 self.update_controls()
             except Exception as error:
                 self.busy = self.running = False
