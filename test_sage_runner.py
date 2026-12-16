@@ -629,6 +629,28 @@ class LogUiTest(unittest.TestCase):
         app.start()
         self.assertIsNone(app._resume)
 
+    def test_login_cache_roundtrip(self):
+        import tempfile
+        from pathlib import Path
+        from mission_app import load_saved_login, save_login
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'login.json'
+            self.assertEqual(load_saved_login(path), ('', ''))
+            self.assertTrue(save_login('user', 'secret', path))
+            self.assertEqual(load_saved_login(path), ('user', 'secret'))
+
+    def test_saved_login_prefills_fields(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'login.json'
+            path.write_text('{"username": "cached", "password": "cached-secret"}', encoding='utf-8')
+            with patch('mission_app.CREDENTIALS_PATH', path):
+                app = self.app()
+                self.assertEqual((app.username.get(), app.password.get()), ('cached', 'cached-secret'))
+                self.assertEqual(app._credentials, ('cached', 'cached-secret'))
+
     def test_resume_launches_again_after_relogin(self):
         app = self.app()
         operation = Mock(return_value='done')

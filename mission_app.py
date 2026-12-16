@@ -1,13 +1,37 @@
 """Native API mission runner with the same loop controls as the Ninja Saga app."""
 
+import json
+import os
 import queue
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import ttk
 
 from sage_exam import SPECIAL_CLASSES, ExamRunner
 from sage_login import SageClient
 from sage_runner import MissionRunner, eudemon_auto, hunt_label, hunt_loop, run_loop
+
+# Remembered login for this PC only; the file is gitignored, never committed.
+CREDENTIALS_PATH = Path(__file__).with_name('login.json')
+
+
+def load_saved_login(path=None):
+    try:
+        data = json.loads(Path(path or CREDENTIALS_PATH).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return '', ''
+    return str(data.get('username') or ''), str(data.get('password') or '')
+
+
+def save_login(username, password, path=None):
+    path = path or CREDENTIALS_PATH
+    try:
+        Path(path).write_text(json.dumps({'username': username, 'password': password}), encoding='utf-8')
+        os.chmod(path, 0o600)
+    except OSError:
+        return False
+    return True
 
 # ExpManager.character_xp from the inspected client: total XP needed at each level.
 CHARACTER_XP = {
@@ -92,6 +116,11 @@ class MissionApp:
         self.login_frame = ttk.Frame(outer)
         self.login_frame.grid(row=2, sticky='ew', pady=(0, 16))
         self.username, self.password = tk.StringVar(), tk.StringVar()
+        saved_user, saved_secret = load_saved_login()
+        self.username.set(saved_user)
+        self.password.set(saved_secret)
+        if saved_user and saved_secret:
+            self._credentials = (saved_user, saved_secret)
         ttk.Label(self.login_frame, text='Username').grid(row=0, column=0, sticky='w')
         ttk.Label(self.login_frame, text='Password').grid(row=0, column=1, sticky='w', padx=12)
         self.user_entry = ttk.Entry(self.login_frame, textvariable=self.username, width=28)
@@ -236,6 +265,8 @@ class MissionApp:
         if not user or not secret:
             self.status.set('Isi username dan password terlebih dahulu.')
             return
+        self._credentials = (user, secret)
+        self._relogin_attempts = 0
         self.status.set('Login dan memuat profil serta katalog battle...')
         def operation():
             nonlocal secret
@@ -597,6 +628,8 @@ class MissionApp:
                 if kind == 'connected':
                     self.game = data
                     self._relogin_attempts = 0
+                    if self._credentials:
+                        save_login(*self._credentials)
                     self.login_frame.grid_remove()
                     self.render_profile(prefer_ready=True)
                     self.status.set('Profil siap. Pilih mission dan mode loop, lalu Start.' if self.selected else 'Profil siap. Lihat alasan mission terkunci di atas.')

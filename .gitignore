@@ -8,3 +8,6 @@ nul
 # Large/local binaries and inspected game client
 .investigasi/
 mesa/
+
+# Remembered login on this PC only
+login.json
