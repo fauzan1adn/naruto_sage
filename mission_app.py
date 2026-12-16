@@ -362,6 +362,28 @@ class MissionApp:
         self.choose_mission(*next((row for row in preferred if row[0]['id'] == selected_id),
                                  next(iter(preferred), (None, ''))))
 
+    def auto_start_mission(self):
+        """After login: run the last grade-A level-60 mission Until Stop."""
+        if not self.game or self.busy:
+            return
+        candidates = [m for m in self.game.missions
+                      if str(m.get('grade', '')).upper() == 'A' and str(m.get('level')) == '60']
+        if not candidates:
+            self.status.set('Mission grade A level 60 tidak ada di katalog; pilih manual lalu Start.')
+            self.load_hunt_targets()
+            return
+        mission = candidates[-1]
+        blocked = self.game.reason(mission)
+        self.grade.set('A')
+        self.refresh_missions(prefer_ready=True)
+        self.choose_mission(mission, blocked)
+        if blocked:
+            self.status.set(f'Auto Start dilewati: {mission["name"]} · {blocked}')
+            return
+        self.mode.set('until')
+        self.status.set(f'Auto Start: {mission["name"]} (grade A · Lv 60) · Until Stop.')
+        self.start()
+
     def choose_mission(self, mission, blocked):
         self.selected = mission if not blocked else None
         if mission:
@@ -632,8 +654,10 @@ class MissionApp:
                         save_login(*self._credentials)
                     self.login_frame.grid_remove()
                     self.render_profile(prefer_ready=True)
-                    self.status.set('Profil siap. Pilih mission dan mode loop, lalu Start.' if self.selected else 'Profil siap. Lihat alasan mission terkunci di atas.')
-                    self.load_hunt_targets()
+                    if self._resume:
+                        self.resume_after_login()
+                    else:
+                        self.auto_start_mission()
                 elif kind == 'exam_done':
                     self.render_profile(prefer_ready=True)
                     name = exam_name(data['exam'])

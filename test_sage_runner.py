@@ -667,6 +667,32 @@ class LogUiTest(unittest.TestCase):
         app.connector.assert_not_called()
         self.assertIn('gagal 5x', app.status.get())
 
+    def test_auto_start_picks_last_a_level_60_until_stop(self):
+        app = self.app()
+        missions = [{'id': 1, 'name': 'A-60 first', 'level': 60, 'grade': 'A'},
+                    {'id': 2, 'name': 'A-60 last', 'level': 60, 'grade': 'A'},
+                    {'id': 3, 'name': 'B-60', 'level': 60, 'grade': 'B'}]
+        app.game = Mock(usable=True, missions=missions, reason=Mock(return_value=''), daily_done=Mock(return_value=False))
+        app.game.character = {'character_level': 75, 'character_xp': 0, 'character_gold': 0, 'character_id': 1}
+        app.game.client.character = {'character_data': app.game.character}
+        app.game.client._characters = [{'id': 1, 'name': 'Main'}]
+        app.auto_start_mission()
+        self.assertEqual(app.selected['id'], 2)
+        self.assertEqual(app.mode.get(), 'until')
+        self.assertIsNotNone(app._resume)
+        self.assertIn('A-60 last', app.status.get())
+
+    def test_auto_start_skips_blocked_mission(self):
+        app = self.app()
+        missions = [{'id': 2, 'name': 'A-60', 'level': 60, 'grade': 'A'}]
+        app.game = Mock(usable=True, missions=missions, reason=Mock(return_value='Terkunci'), daily_done=Mock(return_value=False))
+        app.game.character = {'character_level': 75, 'character_xp': 0, 'character_gold': 0, 'character_id': 1}
+        app.game.client.character = {'character_data': app.game.character}
+        app.game.client._characters = [{'id': 1, 'name': 'Main'}]
+        app.auto_start_mission()
+        self.assertIn('dilewati', app.status.get())
+        self.assertIsNone(app._resume)
+
     def test_until_stop_remembers_resume_but_fixed_count_does_not(self):
         app = self.app()
         app.game = Mock(usable=True, missions=[], reason=Mock(return_value=''))
