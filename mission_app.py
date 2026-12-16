@@ -365,7 +365,12 @@ class MissionApp:
                             if m['grade'].upper() == mission['grade'].upper() and int(m['level']) <= level
                             and m['id'] != mission['id'] and not game.reason(m)]
         self.status.set(f"Menyiapkan {mission['name']}...")
-        self.launch(lambda: self.loop_runner(game, mission, count, self.stop_event, lambda kind, data: self.events.put((kind, data)), missions=alternatives), 'finished')
+        def operation():
+            return self.loop_runner(self.game, mission, count, self.stop_event,
+                                    lambda kind, data: self.events.put((kind, data)), missions=alternatives)
+        # Until Stop continues with the same mission after an automatic re-login.
+        self._resume = {'operation': operation, 'event': 'finished'} if count is None else None
+        self.launch(operation, 'finished')
 
     def render_exam_stages(self):
         total = 13 if self.exam_kind.get() == 'Special Jounin' else 5
@@ -477,12 +482,13 @@ class MissionApp:
         if not self._credentials:
             self.status.set('Sesi berakhir dan kredensial tidak tersimpan; login manual.')
             return
-        if self._relogin_attempts >= 3:
-            self.status.set('Login ulang otomatis gagal 3x; login manual.')
+        if self._relogin_attempts >= 5:
+            self._resume = None
+            self.status.set('Login ulang otomatis gagal 5x; login manual, lalu Start lagi.')
             return
         self._relogin_attempts += 1
         user, secret = self._credentials
-        self.status.set(f'Login ulang otomatis ({self._relogin_attempts}/3) setelah sesi berakhir...')
+        self.status.set(f'Login ulang otomatis ({self._relogin_attempts}/5) setelah sesi berakhir...')
         self.launch(lambda: self.connector(user, secret), 'connected')
 
     def request_stop(self):
@@ -571,6 +577,7 @@ class MissionApp:
                     self.update_controls()
                     if not targets:
                         self.status.set(f'Login berhasil; target hunting belum bisa dimuat: {error or "tidak ada target dari server"}. Ganti sumber untuk coba lagi.')
+                        self.resume_after_login()
                         continue
                     material = targets[0].get('material')
                     if isinstance(material, int):
@@ -652,7 +659,7 @@ class MissionApp:
                                 self.refresh_missions()
                         except Exception:
                             pass
-                if kind in ('finished', 'exam_done') or (kind in ('hunt_done', 'auto_done') and self.game and self.game.usable):
+                if kind in ('finished', 'exam_done', 'hunt_done', 'auto_done') and self.game and self.game.usable:
                     self._resume = None
                 if kind != 'connected' and self.game and not getattr(self.game, 'usable', True):
                     self._schedule_relogin()

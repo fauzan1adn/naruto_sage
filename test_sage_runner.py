@@ -606,14 +606,38 @@ class LogUiTest(unittest.TestCase):
         self.assertEqual(app.connector.call_args.args, ('user', 'secret'))
         self.assertEqual(app._relogin_attempts, 1)
 
-    def test_relogin_stops_after_three_attempts(self):
+    def test_relogin_stops_after_five_attempts(self):
         app = self.app()
         app._credentials = ('user', 'secret')
         app.connector = Mock()
-        app._relogin_attempts = 3
+        app._relogin_attempts = 5
         app.auto_relogin()
         app.connector.assert_not_called()
-        self.assertIn('gagal 3x', app.status.get())
+        self.assertIn('gagal 5x', app.status.get())
+
+    def test_until_stop_remembers_resume_but_fixed_count_does_not(self):
+        app = self.app()
+        app.game = Mock(usable=True, missions=[], reason=Mock(return_value=''))
+        app.game.character = {'character_level': 75}
+        app.selected = {'id': 1, 'name': 'Misi', 'level': 60, 'grade': 'D'}
+        app.mode.set('until')
+        app.start()
+        self.assertIsNotNone(app._resume)
+        self.assertEqual(app._resume['event'], 'finished')
+        app.mode.set('1')
+        app.busy = False
+        app.start()
+        self.assertIsNone(app._resume)
+
+    def test_resume_launches_again_after_relogin(self):
+        app = self.app()
+        operation = Mock(return_value='done')
+        app._resume = {'operation': operation, 'event': 'finished'}
+        app.game = Mock(usable=True)
+        app.resume_after_login()
+        self.assertIsNone(app._resume)
+        self.assertTrue(app.busy)
+        self.assertEqual(app.events.get(timeout=3), ('finished', 'done'))
 
 
 if __name__ == '__main__':
