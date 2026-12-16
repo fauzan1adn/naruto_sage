@@ -343,6 +343,15 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(result['completed'], 0)
         game.verify.assert_not_called()
 
+    def test_timeout_maps_to_request_timeout(self):
+        from sage_api import RequestTimeout
+        class Boom(Exception):
+            pass
+        response = Mock()
+        with patch('sage_api.requests.post', side_effect=Boom('curl: (28) Operation timed out after 20002 milliseconds')):
+            with self.assertRaises(RequestTimeout):
+                sage_runner.call('x.y', [])
+
     def test_rate_limited_exception_waits_and_retries(self):
         game = Mock()
         game.clear.side_effect = [sage_runner.RateLimited('Server membatasi permintaan (429)'), {'xpGained': 1}]
@@ -612,6 +621,15 @@ class LogUiTest(unittest.TestCase):
         text = app.status_text.get('1.0', 'end')
         self.assertIn('Hunting selesai · 1 berburu', text)
         self.assertEqual(str(app.status_text['state']), 'disabled')
+
+    def test_timeout_error_schedules_relogin(self):
+        app = self.app()
+        app._credentials = ('user', 'secret')
+        app.game = Mock(usable=True)
+        app.events.put(('error', 'Operasi gagal (Timeout): curl: (28) Operation timed out. Tidak dicoba ulang.'))
+        app.poll()
+        self.assertTrue(app._relogin_scheduled)
+        self.assertIn('Login ulang otomatis', app.status.get())
 
     def test_session_lock_schedules_relogin(self):
         app = self.app()

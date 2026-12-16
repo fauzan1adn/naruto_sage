@@ -12,6 +12,7 @@ Login, pemilihan karakter dan **mission loop API sudah berjalan tanpa browser at
 ### Sesi, login ulang, dan log
 
 - Login pertama menyimpan username/password ke `login.json` di folder aplikasi (plaintext, `chmod 600`, sudah masuk `.gitignore`, tidak pernah ikut ke GitHub) supaya aplikasi bisa langsung mengisi kolom login. Hapus `login.json` kalau ingin melupakan akun. Kredensial juga disimpan di memori untuk login ulang otomatis.
+- Timeout koneksi (curl 28 / `Operation timed out`) diperlakukan sebagai sesi bermasalah: bot jeda 10 detik, login ulang otomatis, lalu melanjutkan operasi (Until Stop mengulang misi yang sama; hasil battle terakhir dianggap belum pasti, jadi clear bisa terjadi sekali lagi di server). Timeout saat Finish tidak pernah dicoba ulang dalam sesi yang sama.
 - Jika sesi tiba-tiba diputus server (alert "silahkan login ulang, jangan jalankan misi"), `Sesi tidak dapat diverifikasi... login ulang`, `Profil berubah setelah Start ditolak`, `Sesi misi terkunci`, atau runner terkunci, bot memberi jeda **10 detik** lalu login ulang otomatis (maksimal 5 percobaan). Setelah pulih, operasi yang terputus dilanjutkan otomatis: **Until Stop** melanjutkan misi yang sama (misinya memang belum tuntas), Hunt/Auto Eudemon melanjutkan target yang sama. Mode 1x/3x/10x tidak diulang; misi yang hasilnya tidak pasti tetap tidak diulang.
 - Teks log di bagian bawah jendela bisa diblok dengan mouse lalu **Ctrl+C** untuk dikirim/di-paste. Tabel log memakai lebar penuh jendela. Tombol **Bersihkan Log** mengosongkan tabel tanpa menghentikan bot.
 

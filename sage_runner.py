@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests
 
-from sage_api import RateLimited, call, is_rate_limited, load_asset, load_library, load_missions
+from sage_api import RateLimited, RequestTimeout, call, is_rate_limited, load_asset, load_library, load_missions
 from sage_battle import plan_battle, simulate
 
 START_METHOD = 'fuibT2JjslH3Bop4.V6O6ozj6VApW'
@@ -189,9 +189,12 @@ class MissionRunner:
         self.usable = False
         try:
             code = call(START_METHOD, [identifier, mission['id'], identifiers, enemy_stats, agility, signature, self.client._session])
-        except RateLimited:
+        except (RateLimited, RequestTimeout):
             self.usable = True
             raise MissionUnavailable('Server membatasi permintaan Start (429)', rate_limited=True) from None
+        except RequestTimeout:
+            # Battle may already exist server-side; a fresh session decides, no blind retry.
+            raise ValueError('Koneksi timeout saat Start; sesi perlu login ulang, battle mungkin sudah dimulai') from None
         if not isinstance(code, str) or len(code) != 10:
             # No battle started. A 429 also throttles profile reads, so do not chain another request.
             self.usable = True
@@ -221,6 +224,8 @@ class MissionRunner:
             result = call(FINISH_METHOD, [identifier, mission['id'], code, signature, damage, self.client._session, encoded, 0])
         except RateLimited:
             raise ValueError('Server membatasi finish (429); hasil belum pasti, cek klien resmi') from None
+        except RequestTimeout:
+            raise ValueError('Koneksi timeout saat Finish; hasil belum pasti, cek klien resmi') from None
         if not isinstance(result, dict) or result.get('status') != 1:
             raise ValueError('Hasil misi belum terkonfirmasi; clear tidak dihitung')
         rewards = result.get('result')
@@ -243,7 +248,7 @@ class MissionRunner:
         self.usable = False
         try:
             after = self.client.load_character(expected['character_id'])['character_data']
-        except RateLimited:
+        except (RateLimited, RequestTimeout):
             self.usable = True
             raise
         if any(after[key] != expected[key] for key in ('character_xp', 'character_gold', 'character_level')):
@@ -260,6 +265,8 @@ class MissionRunner:
                 result = call(method, arguments)
             except RateLimited:
                 raise MissionUnavailable('Server membatasi permintaan hunting (429)', rate_limited=True) from None
+            except RequestTimeout:
+                raise ValueError('Koneksi timeout saat membaca status hunting; coba lagi setelah login') from None
             if isinstance(result, dict) and result.get('status') == 1:
                 return result
             if _is_rate_limited(result):
@@ -316,6 +323,8 @@ class MissionRunner:
             started = call(start, [identifier, value, session])
         except RateLimited:
             raise MissionUnavailable('Server membatasi permintaan hunting (429)', rate_limited=True) from None
+        except RequestTimeout:
+            raise ValueError('Koneksi timeout saat Start hunting; sesi perlu login ulang') from None
         if not (isinstance(started, dict) and started.get('status') == 1):
             detail = started.get('result') or started.get('error') or started.get('status') if isinstance(started, dict) else started
             raise MissionUnavailable(f"Server menolak {target['name']} (respons: {detail!r})",
@@ -336,6 +345,8 @@ class MissionRunner:
             result = call(finish, [identifier, value, code, signature, session, self._metadata()])
         except RateLimited:
             raise ValueError(f"Server membatasi finish {target['name']} (429); hasil belum pasti, cek klien resmi") from None
+        except RequestTimeout:
+            raise ValueError(f"Koneksi timeout saat finish {target['name']}; hasil belum pasti, cek klien resmi") from None
         if not (isinstance(result, dict) and result.get('status') == 1):
             detail = result.get('result') or result.get('error') or result.get('status') if isinstance(result, dict) else result
             if _is_rate_limited(result):
@@ -480,8 +491,8 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
         emit('status', 'Memverifikasi profil akhir loop...')
         try:
             game.verify()
-        except RateLimited:
-            emit('status', 'Verifikasi profil ditunda: server membatasi permintaan (429).')
+        except (RateLimited, RequestTimeout):
+            emit('status', 'Verifikasi profil ditunda: server/koneksi bermasalah.')
     return {'completed': completed, 'stopped': stop_event.is_set(), 'exhausted': bool(exhausted)}
 
 

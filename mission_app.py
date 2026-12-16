@@ -680,7 +680,9 @@ class MissionApp:
                     if uncertain_mission:
                         data += '. Jangan ulang misi. Cek status misi, XP, dan gold di klien resmi.'
                     self.status.set(data)
+                    lowered = data.lower()
                     if ('login ulang' in data or 'Profil berubah' in data or 'Sesi misi terkunci' in data
+                            or 'timeout' in lowered or 'timed out' in lowered
                             or (self.game and not self.game.usable)):
                         self._schedule_relogin()
                     if self.game:

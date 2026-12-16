@@ -14,6 +14,10 @@ class RateLimited(ValueError):
     """Server throttling (HTTP 429); the same request may be retried after a pause."""
 
 
+class RequestTimeout(ValueError):
+    """Transport timed out (curl 28); the session may be gone and needs a fresh login."""
+
+
 def is_rate_limited(value):
     """429/limit words can arrive as HTTP status or inside an AMF body."""
     try:
@@ -98,13 +102,19 @@ def decode_response(value):
 def call(method, arguments):
     envelope = remoting.Envelope(amfVersion=pyamf.AMF3)
     envelope["/1"] = remoting.Request(method, body=[arguments])
-    response = requests.post(
-        GATEWAY,
-        data=remoting.encode(envelope).getvalue(),
-        headers={"Content-Type": "application/x-amf"},
-        impersonate="chrome",
-        timeout=20,
-    )
+    try:
+        response = requests.post(
+            GATEWAY,
+            data=remoting.encode(envelope).getvalue(),
+            headers={"Content-Type": "application/x-amf"},
+            impersonate="chrome",
+            timeout=20,
+        )
+    except Exception as error:
+        text = str(error)
+        if "timed out" in text.lower() or "timeout" in text.lower() or "(28)" in text:
+            raise RequestTimeout("Koneksi timeout; sesi perlu login ulang") from None
+        raise
     if getattr(response, 'status_code', None) == 429:
         raise RateLimited("Server membatasi permintaan (429)")
     response.raise_for_status()
