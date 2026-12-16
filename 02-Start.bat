@@ -14,6 +14,6 @@ if errorlevel 1 (
 )
 :launch
 rem Jeda antar clear (detik). Naikkan ke 5 kalau sering kena 429, 0 untuk paling cepat.
-set NH_MISSION_GAP=2
+set NH_MISSION_GAP=1
 start "Ninja Sage Mission Runner" "%~dp0.runtime\Scripts\pythonw.exe" "%~dp0mission_app.py"
 exit /b 0

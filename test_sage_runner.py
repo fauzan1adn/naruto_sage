@@ -352,6 +352,16 @@ class LoopTest(unittest.TestCase):
             with self.assertRaises(RequestTimeout):
                 sage_runner.call('x.y', [])
 
+    def test_gap_grows_after_throttle(self):
+        game = Mock()
+        game.clear.side_effect = [sage_runner.RateLimited('429'), {'xpGained': 1}]
+        stop, waits = Mock(), []
+        stop.is_set.return_value = False
+        stop.wait.side_effect = lambda seconds: waits.append(seconds) or False
+        with patch('sage_runner.MISSION_GAP', 1), patch('sage_runner.RATE_LIMIT_DELAY', 0):
+            run_loop(game, {}, 1, stop, Mock())
+        self.assertIn(3, waits)
+
     def test_rate_limited_exception_waits_and_retries(self):
         game = Mock()
         game.clear.side_effect = [sage_runner.RateLimited('Server membatasi permintaan (429)'), {'xpGained': 1}]

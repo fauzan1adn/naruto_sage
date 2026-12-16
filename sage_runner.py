@@ -446,6 +446,7 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
     queue = [mission] + [m for m in (missions or []) if m['id'] != mission['id']]
     exhausted, attempts = set(), {}
     completed, rate_delay = 0, RATE_LIMIT_DELAY
+    gap = MISSION_GAP
     while not stop_event.is_set() and (count is None or completed < count):
         current = next((m for m in queue if id(m) not in exhausted), None)
         if current is None:
@@ -459,6 +460,7 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
             if stop_event.wait(rate_delay):
                 break
             rate_delay = min(rate_delay * 2, RATE_LIMIT_MAX)
+            gap = min(gap + 2, 15) if gap else 0
             continue
         except MissionUnavailable as error:
             if error.rate_limited:
@@ -466,6 +468,7 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
                 if stop_event.wait(rate_delay):
                     break
                 rate_delay = min(rate_delay * 2, RATE_LIMIT_MAX)
+                gap = min(gap + 2, 15) if gap else 0
                 continue
             if str(current.get('grade', '')).lower() in DAILY_GRADES:
                 emit('status', f"{error}. Misi TP tidak diulang; runner berhenti.")
@@ -485,8 +488,9 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
         result['clear'] = completed
         emit('clear', result)
         # Pace requests so a long Until Stop run does not trip the server rate limit.
-        if MISSION_GAP and stop_event.wait(MISSION_GAP):
+        if gap and stop_event.wait(gap):
             break
+        gap = max(MISSION_GAP, gap - 1)
     if completed:
         emit('status', 'Memverifikasi profil akhir loop...')
         try:
