@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from mission_app import MissionApp, xp_remaining
 from sage_battle import plan_battle, simulate
+import sage_runner
 from sage_runner import MissionRunner, run_loop
 
 
@@ -205,6 +206,11 @@ class ExamUiTest(unittest.TestCase):
 
 
 class LoopTest(unittest.TestCase):
+    def setUp(self):
+        patcher = patch('sage_runner.MISSION_GAP', 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_three_and_ten(self):
         for count in (1, 3, 10):
             game = Mock()
@@ -293,6 +299,17 @@ class LoopTest(unittest.TestCase):
         self.assertTrue(item.usable)
         item.client.load_character.assert_not_called()
 
+        # A throttled profile read is not a dead session: wait instead of re-login.
+        from sage_api import RateLimited
+        item = runner()
+        item.client.load_character.side_effect = RateLimited('429')
+        rpc.reset_mock()
+        rpc.side_effect = [None]
+        with self.assertRaises(MissionUnavailable) as caught:
+            item.clear(mission)
+        self.assertTrue(caught.exception.rate_limited)
+        self.assertTrue(item.usable)
+
     def test_rejected_start_retries_then_rotates(self):
         from sage_runner import MissionUnavailable
         game, stop, events = Mock(), threading.Event(), []
@@ -325,6 +342,13 @@ class LoopTest(unittest.TestCase):
         self.assertEqual(calls, ['msn_tp'])
         self.assertEqual(result['completed'], 0)
         game.verify.assert_not_called()
+
+    def test_rate_limited_exception_waits_and_retries(self):
+        game = Mock()
+        game.clear.side_effect = [sage_runner.RateLimited('Server membatasi permintaan (429)'), {'xpGained': 1}]
+        with patch('sage_runner.RATE_LIMIT_DELAY', 0):
+            result = run_loop(game, {}, 1, threading.Event(), Mock())
+        self.assertEqual(result['completed'], 1)
 
     def test_rate_limit_429_retries_same_mission_with_backoff(self):
         from sage_runner import MissionUnavailable

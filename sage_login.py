@@ -6,7 +6,7 @@ from pathlib import Path
 
 from curl_cffi import requests
 
-from sage_api import CLIENT_VERSION, call, encrypt_password, load_library
+from sage_api import CLIENT_VERSION, RateLimited, call, encrypt_password, is_rate_limited, load_library
 
 LOGIN_METHOD = "8zLnZM6RWY6oyPtW.OEHngO93Iyg6"
 CHARACTERS_METHOD = "8zLnZM6RWY6oyPtW.gxhgIpd77uOV"
@@ -127,7 +127,10 @@ class SageClient:
             raise ValueError('Karakter tidak ditemukan pada akun')
         result = call('8zLnZM6RWY6oyPtW.8NdS4K5frDXk', [identifier, self._session])
         if not isinstance(result, dict) or result.get('status') != 1:
-            raise ValueError('Profil karakter ditolak server')
+            if is_rate_limited(result):
+                raise RateLimited('Server membatasi pembacaan profil (429)')
+            detail = result.get('result') or result.get('error') or result.get('status') if isinstance(result, dict) else result
+            raise ValueError(f'Profil karakter ditolak server ({str(detail)[:120]!r})')
         data = result.get('character_data')
         if not isinstance(data, dict) or str(data.get('character_id')) != str(identifier):
             raise ValueError('Identitas profil karakter tidak sesuai')

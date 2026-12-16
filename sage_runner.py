@@ -4,6 +4,7 @@ import base64
 from datetime import date, datetime
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -11,7 +12,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests
 
-from sage_api import call, load_asset, load_library, load_missions
+from sage_api import RateLimited, call, is_rate_limited, load_asset, load_library, load_missions
 from sage_battle import plan_battle, simulate
 
 START_METHOD = 'fuibT2JjslH3Bop4.V6O6ozj6VApW'
@@ -49,6 +50,8 @@ RETRY_DELAY = 8
 MAX_ATTEMPTS = 3
 RATE_LIMIT_DELAY = 60
 RATE_LIMIT_MAX = 600
+# A short pause between clears keeps the sustained request rate under the server limit.
+MISSION_GAP = max(0, int(os.environ.get('NH_MISSION_GAP', '5')))
 
 # Hunting House / Eudemon Garden, taken from the inspected client and Battle.as.
 GAMEDATA_URL = 'https://ns-assets.ninjasage.id/static/lib/gamedata.bin'
@@ -63,11 +66,7 @@ HUNT_MAX = 40
 
 def _is_rate_limited(value):
     """Server throttling shows up as 429 / 'rate limit' anywhere in the rejection."""
-    try:
-        text = json.dumps(value, ensure_ascii=False)
-    except (TypeError, ValueError):
-        text = str(value)
-    return '429' in text or 'rate limit' in text.lower()
+    return is_rate_limited(value)
 
 
 def _text(value):
@@ -188,16 +187,27 @@ class MissionRunner:
         encoded = self._metadata()
         # From this point, uncertain start/finish results invalidate the runner.
         self.usable = False
-        code = call(START_METHOD, [identifier, mission['id'], identifiers, enemy_stats, agility, signature, self.client._session])
+        try:
+            code = call(START_METHOD, [identifier, mission['id'], identifiers, enemy_stats, agility, signature, self.client._session])
+        except RateLimited:
+            self.usable = True
+            raise MissionUnavailable('Server membatasi permintaan Start (429)', rate_limited=True) from None
         if not isinstance(code, str) or len(code) != 10:
             # No battle started. A 429 also throttles profile reads, so do not chain another request.
             self.usable = True
             detail = code if isinstance(code, (str, int, float)) or code is None else json.dumps(code, ensure_ascii=False)[:160]
-            rate_limited = '429' in str(detail)
+            rate_limited = _is_rate_limited(code)
             if not rate_limited:
                 try:
                     now = self.client.load_character(identifier)['character_data']
-                except ValueError:
+                except RateLimited:
+                    # Throttled profile read says nothing about the session; wait instead of re-login.
+                    self.usable = True
+                    raise MissionUnavailable('Server membatasi verifikasi profil (429)', rate_limited=True) from None
+                except ValueError as error:
+                    if is_rate_limited(error):
+                        self.usable = True
+                        raise MissionUnavailable(f'Server membatasi verifikasi profil ({error})', rate_limited=True) from None
                     self.usable = False
                     raise ValueError('Sesi tidak dapat diverifikasi setelah Start ditolak; login ulang') from None
                 if any(now.get(key) != before[key] for key in ('character_xp', 'character_gold', 'character_level')):
@@ -207,7 +217,10 @@ class MissionRunner:
                                      rate_limited=rate_limited)
         damage = battle['damage']
         signature = hashlib.sha256((mission['id'] + str(identifier) + code + str(damage)).encode()).hexdigest()
-        result = call(FINISH_METHOD, [identifier, mission['id'], code, signature, damage, self.client._session, encoded, 0])
+        try:
+            result = call(FINISH_METHOD, [identifier, mission['id'], code, signature, damage, self.client._session, encoded, 0])
+        except RateLimited:
+            raise ValueError('Server membatasi finish (429); hasil belum pasti, cek klien resmi') from None
         if not isinstance(result, dict) or result.get('status') != 1:
             raise ValueError('Hasil misi belum terkonfirmasi; clear tidak dihitung')
         rewards = result.get('result')
@@ -228,7 +241,11 @@ class MissionRunner:
     def verify(self):
         expected = dict(self.character)
         self.usable = False
-        after = self.client.load_character(expected['character_id'])['character_data']
+        try:
+            after = self.client.load_character(expected['character_id'])['character_data']
+        except RateLimited:
+            self.usable = True
+            raise
         if any(after[key] != expected[key] for key in ('character_xp', 'character_gold', 'character_level')):
             raise ValueError('Profil akhir loop belum terverifikasi')
         self.usable = True
@@ -239,7 +256,10 @@ class MissionRunner:
         session = self.client._session
         detail = None
         for arguments in ([session, identifier], [identifier, session]):
-            result = call(method, arguments)
+            try:
+                result = call(method, arguments)
+            except RateLimited:
+                raise MissionUnavailable('Server membatasi permintaan hunting (429)', rate_limited=True) from None
             if isinstance(result, dict) and result.get('status') == 1:
                 return result
             if _is_rate_limited(result):
@@ -292,7 +312,10 @@ class MissionRunner:
         hunting = target['kind'] == 'hunting'
         start = HUNTING_START if hunting else EUDEMON_START
         finish = HUNTING_FINISH if hunting else EUDEMON_FINISH
-        started = call(start, [identifier, value, session])
+        try:
+            started = call(start, [identifier, value, session])
+        except RateLimited:
+            raise MissionUnavailable('Server membatasi permintaan hunting (429)', rate_limited=True) from None
         if not (isinstance(started, dict) and started.get('status') == 1):
             detail = started.get('result') or started.get('error') or started.get('status') if isinstance(started, dict) else started
             raise MissionUnavailable(f"Server menolak {target['name']} (respons: {detail!r})",
@@ -309,7 +332,10 @@ class MissionRunner:
         self.usable = False
         # Both hunt finishes sign value + char_id + battle code (Battle.as).
         signature = hashlib.sha256((f"{value}{identifier}{code}").encode()).hexdigest()
-        result = call(finish, [identifier, value, code, signature, session, self._metadata()])
+        try:
+            result = call(finish, [identifier, value, code, signature, session, self._metadata()])
+        except RateLimited:
+            raise ValueError(f"Server membatasi finish {target['name']} (429); hasil belum pasti, cek klien resmi") from None
         if not (isinstance(result, dict) and result.get('status') == 1):
             detail = result.get('result') or result.get('error') or result.get('status') if isinstance(result, dict) else result
             if _is_rate_limited(result):
@@ -417,6 +443,12 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
         emit('status', f"Mission aktif ({current.get('name', current.get('id', ''))}) — menunggu hasil dan verifikasi server...")
         try:
             result = game.clear(current)
+        except RateLimited as error:
+            emit('status', f"{error}; menunggu {rate_delay} detik lalu coba lagi...")
+            if stop_event.wait(rate_delay):
+                break
+            rate_delay = min(rate_delay * 2, RATE_LIMIT_MAX)
+            continue
         except MissionUnavailable as error:
             if error.rate_limited:
                 emit('status', f"{error}. Server membatasi permintaan (429); menunggu {rate_delay} detik lalu coba lagi...")
@@ -441,9 +473,15 @@ def run_loop(game, mission, count, stop_event, emit, missions=None):
         completed += 1
         result['clear'] = completed
         emit('clear', result)
+        # Pace requests so a long Until Stop run does not trip the server rate limit.
+        if MISSION_GAP and stop_event.wait(MISSION_GAP):
+            break
     if completed:
         emit('status', 'Memverifikasi profil akhir loop...')
-        game.verify()
+        try:
+            game.verify()
+        except RateLimited:
+            emit('status', 'Verifikasi profil ditunda: server membatasi permintaan (429).')
     return {'completed': completed, 'stopped': stop_event.is_set(), 'exhausted': bool(exhausted)}
 
 

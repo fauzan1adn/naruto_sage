@@ -10,6 +10,20 @@ import pyamf
 from pyamf import remoting
 from curl_cffi import requests
 
+class RateLimited(ValueError):
+    """Server throttling (HTTP 429); the same request may be retried after a pause."""
+
+
+def is_rate_limited(value):
+    """429/limit words can arrive as HTTP status or inside an AMF body."""
+    try:
+        text = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(value)
+    lowered = text.lower()
+    return "429" in text or "rate limit" in lowered or "too many" in lowered or "throttl" in lowered
+
+
 GATEWAY = "https://play.ninjasage.id/arnf"
 VERSION_METHOD = "8zLnZM6RWY6oyPtW.8s2Ta7Ceejaj"
 CLIENT_VERSION = "Public 0.64.6"
@@ -28,6 +42,8 @@ def encrypt_password(password, session_key, seed_text):
 
 def load_asset(url):
     response = requests.get(url, impersonate="chrome", timeout=20)
+    if getattr(response, 'status_code', None) == 429:
+        raise RateLimited("Server membatasi permintaan (429)")
     response.raise_for_status()
     if len(response.content) > 1_000_000:
         raise ValueError("Katalog mission terlalu besar")
@@ -89,6 +105,8 @@ def call(method, arguments):
         impersonate="chrome",
         timeout=20,
     )
+    if getattr(response, 'status_code', None) == 429:
+        raise RateLimited("Server membatasi permintaan (429)")
     response.raise_for_status()
     if len(response.content) > 1_000_000:
         raise ValueError("Respons server terlalu besar")
