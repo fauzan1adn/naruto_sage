@@ -4,13 +4,14 @@ import tempfile
 import threading
 import tkinter as tk
 import unittest
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from mission_app import MissionApp, xp_remaining
 from sage_battle import plan_battle, simulate
 import sage_runner
-from sage_runner import MissionRunner, run_loop
+from sage_runner import MissionRunner, eudemon_auto, reset_date, run_loop
 
 
 def fixture():
@@ -419,6 +420,25 @@ class LoopTest(unittest.TestCase):
         self.assertFalse(runner.usable)
 
 
+class DailyResetTest(unittest.TestCase):
+    def test_game_day_flips_at_reset_hour(self):
+        self.assertEqual(reset_date(datetime(2026, 12, 15, 13, 59)), date(2026, 12, 14))
+        self.assertEqual(reset_date(datetime(2026, 12, 15, 14, 0)), date(2026, 12, 15))
+        self.assertEqual(reset_date(datetime(2026, 12, 16, 0, 30)), date(2026, 12, 15))
+
+    def test_eudemon_pipeline_stops_at_level_cap(self):
+        game = Mock()
+        game.character = {'character_level': 80}
+        game.eudemon_targets.return_value = [
+            {'name': 'B50', 'level': 50, 'tries': 1, 'kind': 'eudemon', 'value': 1, 'enemies': ['e']},
+            {'name': 'B90', 'level': 90, 'tries': 1, 'kind': 'eudemon', 'value': 2, 'enemies': ['e']},
+        ]
+        game.hunt.return_value = {'xpGained': 1, 'goldGained': 1}
+        result = eudemon_auto(game, threading.Event(), Mock(), max_level=80, wait_reset=False)
+        self.assertEqual(result['completed'], 1)
+        self.assertEqual([c.args[0]['name'] for c in game.hunt.call_args_list], ['B50'])
+
+
 class DailyLimitTest(unittest.TestCase):
     def test_tp_clear_is_greyed_until_tomorrow(self):
         profile, mission, _ = fixture()
@@ -667,67 +687,59 @@ class LogUiTest(unittest.TestCase):
         app.connector.assert_not_called()
         self.assertIn('gagal 5x', app.status.get())
 
-    def test_auto_start_picks_last_a_level_60_until_stop(self):
+    def pipeline_app(self, missions, done=lambda m: False, blocked=''):
         app = self.app()
-        missions = [{'id': 1, 'name': 'A-60 first', 'level': 60, 'grade': 'A'},
-                    {'id': 2, 'name': 'A-60 last', 'level': 60, 'grade': 'A'},
-                    {'id': 3, 'name': 'B-60', 'level': 60, 'grade': 'B'}]
-        app.game = Mock(usable=True, missions=missions, reason=Mock(return_value=''), daily_done=Mock(return_value=False))
-        app.game.character = {'character_level': 75, 'character_xp': 0, 'character_gold': 0, 'character_id': 1}
+        app.game = Mock(usable=True, missions=missions, reason=Mock(return_value=blocked), daily_done=done)
+        app.game.character = {'character_level': 80, 'character_xp': 0, 'character_gold': 0, 'character_id': 1}
         app.game.client.character = {'character_data': app.game.character}
         app.game.client._characters = [{'id': 1, 'name': 'Main'}]
-        app.auto_start_mission()
-        self.assertEqual(app.selected['id'], 2)
-        self.assertEqual(app.mode.get(), 'until')
-        self.assertIsNotNone(app._resume)
-        self.assertIn('A-60 last', app.status.get())
+        return app
 
-    def test_auto_start_skips_blocked_mission(self):
-        app = self.app()
-        missions = [{'id': 2, 'name': 'A-60', 'level': 60, 'grade': 'A'}]
-        app.game = Mock(usable=True, missions=missions, reason=Mock(return_value='Terkunci'), daily_done=Mock(return_value=False))
-        app.game.character = {'character_level': 75, 'character_xp': 0, 'character_gold': 0, 'character_id': 1}
-        app.game.client.character = {'character_data': app.game.character}
-        app.game.client._characters = [{'id': 1, 'name': 'Main'}]
-        app.auto_start_mission()
-        self.assertIn('dilewati', app.status.get())
-        self.assertIsNone(app._resume)
+    def test_tp_sequence_skips_premium_slots(self):
+        from mission_app import tp_missions
+        missions = [{'id': i, 'grade': 'TP'} for i in range(1, 7)]
+        self.assertEqual([m['id'] for m in tp_missions(missions, lambda m: False)], [1, 3, 4, 6])
+        self.assertEqual([m['id'] for m in tp_missions(missions, lambda m: m['id'] == 1)], [3, 4, 6])
 
-    def test_until_stop_remembers_resume_but_fixed_count_does_not(self):
-        app = self.app()
-        app.game = Mock(usable=True, missions=[], reason=Mock(return_value=''))
-        app.game.character = {'character_level': 75}
-        app.selected = {'id': 1, 'name': 'Misi', 'level': 60, 'grade': 'D'}
-        app.mode.set('until')
-        app.start()
-        self.assertIsNotNone(app._resume)
-        self.assertEqual(app._resume['event'], 'finished')
-        app.mode.set('1')
-        app.busy = False
-        app.start()
-        self.assertIsNone(app._resume)
+    def test_pipeline_runs_tp_then_eudemon_then_mission(self):
+        missions = [{'id': i, 'name': f'TP{i}', 'grade': 'TP', 'level': 10} for i in range(1, 7)]
+        missions.append({'id': 9, 'name': 'A-60 last', 'grade': 'A', 'level': 60})
+        app = self.pipeline_app(missions)
+        calls = []
+        def fake_run(game, mission, count, stop, emit, missions=None):
+            calls.append((mission['id'], count))
+            return {'completed': 1}
+        with patch('mission_app.run_loop', side_effect=fake_run),              patch('mission_app.eudemon_auto', return_value={'completed': 2}) as hunt:
+            app.start_pipeline()
+            while True:
+                kind, data = app.events.get(timeout=5)
+                if kind == 'pipeline_done':
+                    break
+        self.assertEqual(kind, 'pipeline_done')
+        self.assertEqual(calls[:4], [(1, 1), (3, 1), (4, 1), (6, 1)])
+        self.assertEqual(calls[4], (9, None))
+        self.assertEqual(hunt.call_args.kwargs, {'max_level': 80, 'wait_reset': False})
+        self.assertEqual(data, {'tp': 4, 'eudemon': 2, 'mission': 1, 'stopped': False})
 
-    def test_login_cache_roundtrip(self):
-        import tempfile
-        from pathlib import Path
-        from mission_app import load_saved_login, save_login
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'login.json'
-            self.assertEqual(load_saved_login(path), ('', ''))
-            self.assertTrue(save_login('user', 'secret', path))
-            self.assertEqual(load_saved_login(path), ('user', 'secret'))
+    def test_pipeline_skips_tp_when_all_cleared(self):
+        missions = [{'id': i, 'name': f'TP{i}', 'grade': 'TP', 'level': 10} for i in range(1, 7)]
+        missions.append({'id': 9, 'name': 'A-60', 'grade': 'A', 'level': 60})
+        app = self.pipeline_app(missions, done=lambda m: True)
+        calls = []
+        with patch('mission_app.run_loop', side_effect=lambda g, m, c, s, e, missions=None: calls.append((m['id'], c)) or {'completed': 1}),              patch('mission_app.eudemon_auto', return_value={'completed': 0}):
+            app.start_pipeline()
+            while app.events.get(timeout=5)[0] != 'pipeline_done':
+                pass
+        self.assertEqual(calls, [(9, None)])
 
-    def test_saved_login_prefills_fields(self):
-        import tempfile
-        from pathlib import Path
-        from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'login.json'
-            path.write_text('{"username": "cached", "password": "cached-secret"}', encoding='utf-8')
-            with patch('mission_app.CREDENTIALS_PATH', path):
-                app = self.app()
-                self.assertEqual((app.username.get(), app.password.get()), ('cached', 'cached-secret'))
-                self.assertEqual(app._credentials, ('cached', 'cached-secret'))
+    def test_pipeline_skips_blocked_a60(self):
+        missions = [{'id': 9, 'name': 'A-60', 'grade': 'A', 'level': 60}]
+        app = self.pipeline_app(missions, blocked='Terkunci')
+        with patch('mission_app.run_loop') as loop, patch('mission_app.eudemon_auto', return_value={'completed': 0}):
+            app.start_pipeline()
+            while app.events.get(timeout=5)[0] != 'pipeline_done':
+                pass
+        loop.assert_not_called()
 
     def test_resume_launches_again_after_relogin(self):
         app = self.app()

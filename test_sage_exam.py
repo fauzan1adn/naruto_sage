@@ -114,3 +114,43 @@ class ExamRunTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SeniorTutorExamTest(unittest.TestCase):
+    @staticmethod
+    def chapters(*statuses):
+        return [{'id': 24 + i, 'status': str(status)} for i, status in enumerate(statuses)]
+
+    @patch('sage_exam.call')
+    def test_tutor_stage_uses_chapter_ids(self, rpc):
+        data = self.chapters(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        rpc.side_effect = [
+            {'status': 1, 'data': data},
+            {'status': 1, 'result': 'start_stage'},
+            {'status': 1},
+            {'status': 1, 'data': self.chapters(0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)},
+        ]
+        runner = ExamRunner(client())
+        result = runner.run('tutor', 1, lambda kind, data: None)
+        self.assertEqual(rpc.call_args_list[0].args, ('NinjaTutorExam.getData', [7, 'session']))
+        self.assertEqual(rpc.call_args_list[1].args, ('NinjaTutorExam.startStage', [7, 'session', 24]))
+        self.assertEqual(rpc.call_args_list[2].args, ('NinjaTutorExam.finishStage', [7, 'session', 25, []]))
+        self.assertEqual(result['completed'], [1])
+        self.assertFalse(result['promoted'])
+
+    @patch('sage_exam.call')
+    def test_tutor_promotes_after_last_stage(self, rpc):
+        done = [2] * 11 + [1, 0]
+        rpc.side_effect = [
+            {'status': 1, 'data': self.chapters(*done)},
+            {'status': 1, 'result': 'start_stage'},
+            {'status': 1},
+            {'status': 1, 'data': self.chapters(*([2] * 13))},
+            {'status': 1},
+        ]
+        runner = ExamRunner(client())
+        result = runner.run('tutor', 6, lambda kind, data: None)
+        self.assertEqual(rpc.call_args_list[1].args, ('NinjaTutorExam.startStage', [7, 'session', 34]))
+        self.assertEqual(rpc.call_args_list[2].args, ('NinjaTutorExam.finishStage', [7, 'session', 35, []]))
+        self.assertEqual(rpc.call_args_list[4].args, ('NinjaTutorExam.promoteToNinjaTutor', [7, 'session']))
+        self.assertTrue(result['promoted'])

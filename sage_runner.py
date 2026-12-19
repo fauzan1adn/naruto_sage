@@ -1,7 +1,7 @@
 """Ninja Sage mission execution and cooperative loop; no automatic RPC retries."""
 
 import base64
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 import os
@@ -21,6 +21,13 @@ FINISH_METHOD = 'fuibT2JjslH3Bop4.MEdycJA0XtIK'
 # TP missions reset server-side once per day; the server gives no status, so track local clears.
 DAILY_GRADES = {'tp'}
 CLEARS_PATH = Path(__file__).with_name('daily-clears.json')
+
+
+def reset_date(now=None):
+    """The 'game day' flips at RESET_HOUR; before it, yesterday's daily state still applies."""
+    now = now or datetime.now()
+    day = now.date()
+    return day - timedelta(days=1) if now.hour < RESET_HOUR else day
 
 
 def load_daily_clears():
@@ -50,6 +57,8 @@ RETRY_DELAY = 8
 MAX_ATTEMPTS = 3
 RATE_LIMIT_DELAY = 60
 RATE_LIMIT_MAX = 600
+# Daily resets (TP missions etc.) happen at this local hour, not midnight.
+RESET_HOUR = int(os.environ.get('NH_RESET_HOUR', '14'))
 # A short pause between clears keeps the sustained request rate under the server limit.
 MISSION_GAP = max(0, int(os.environ.get('NH_MISSION_GAP', '5')))
 
@@ -120,13 +129,13 @@ class MissionRunner:
     def daily_done(self, mission):
         if str(mission.get('grade', '')).lower() not in DAILY_GRADES:
             return False
-        key = f"{self.character['character_id']}:{date.today().isoformat()}"
+        key = f"{self.character['character_id']}:{reset_date().isoformat()}"
         return mission['id'] in self._daily().get(key, [])
 
     def mark_daily(self, mission):
         if str(mission.get('grade', '')).lower() not in DAILY_GRADES:
             return
-        key = f"{self.character['character_id']}:{date.today().isoformat()}"
+        key = f"{self.character['character_id']}:{reset_date().isoformat()}"
         self._daily()[key] = sorted(set(self._daily().get(key, [])) | {mission['id']})
         save_daily_clears(self._daily())
 
@@ -361,10 +370,11 @@ class MissionRunner:
                 'goldGained': int(after['character_gold']) - int(before['character_gold'])}
 
 
-def eudemon_auto(game, stop_event, emit, poll_seconds=300):
+def eudemon_auto(game, stop_event, emit, poll_seconds=300, max_level=None, wait_reset=True):
     """Farm Eudemon bosses from the lowest level until tries run out or a level gate is hit.
 
-    When every reachable boss is at 0x the bot waits for the reset and starts over.
+    max_level caps the bosses to fight (pipeline uses 80); wait_reset=False returns once
+    everything reachable is exhausted instead of waiting for the next reset.
     """
     completed, xp, gold = 0, 0, 0
     delay = RATE_LIMIT_DELAY
@@ -385,6 +395,8 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
         for target in targets:
             if stop_event.is_set():
                 break
+            if max_level is not None and target.get('level', 0) > max_level:
+                continue
             if target.get('level', 0) > level:
                 if target.get('tries', 0) > 0:
                     reason = f"Level belum cukup: {target['name']} butuh Lv {target['level']}, karakter Lv {level}. Bot berhenti."
@@ -422,6 +434,9 @@ def eudemon_auto(game, stop_event, emit, poll_seconds=300):
             if not stop_event.is_set() and target.get('tries', 0) <= 0:
                 emit('status', f"{target['name']}: jatah habis (0x). Lanjut boss level berikutnya.")
         if stop_event.is_set():
+            break
+        if not wait_reset:
+            emit('status', f"Semua boss Eudemon sampai Lv {max_level if max_level is not None else level} sudah selesai.")
             break
         emit('status', f"Semua boss Eudemon yang bisa dilawan sudah 0x; menunggu reset (cek tiap {poll_seconds} detik).")
         while not stop_event.is_set():

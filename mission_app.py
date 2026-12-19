@@ -24,6 +24,18 @@ def load_saved_login(path=None):
     return str(data.get('username') or ''), str(data.get('password') or '')
 
 
+def tp_missions(missions, done):
+    """TP set is 1,2,3 twice; #2 of each triple is premium-only, so run 1,3,1,3."""
+    tp = [m for m in missions if str(m.get('grade', '')).lower() == 'tp']
+    return [m for i, m in enumerate(tp) if i % 3 != 1 and not done(m)]
+
+
+def pick_a60(missions):
+    """Last grade-A level-60 mission in the catalog."""
+    rows = [m for m in missions if str(m.get('grade', '')).upper() == 'A' and str(m.get('level')) == '60']
+    return rows[-1] if rows else None
+
+
 def save_login(username, password, path=None):
     path = path or CREDENTIALS_PATH
     try:
@@ -64,7 +76,8 @@ def xp_remaining(level, xp):
 
 
 def exam_name(exam):
-    return {'chunin': 'Chunin', 'jounin': 'Jounin', 'special': 'Special Jounin'}.get(exam, exam.title())
+    return {'chunin': 'Chunin', 'jounin': 'Jounin', 'special': 'Special Jounin',
+            'tutor': 'Senior Ninja Tutor'}.get(exam, exam.title())
 
 
 def connect(username, password):
@@ -174,7 +187,7 @@ class MissionApp:
         exam.grid(row=1, column=0, columnspan=6, sticky='w', pady=(12, 0))
         ttk.Label(exam, text='Exam').grid(row=0, column=0, sticky='w')
         self.exam_kind = tk.StringVar(value='Chunin')
-        self.exam_kind_choice = ttk.Combobox(exam, textvariable=self.exam_kind, values=('Chunin', 'Jounin', 'Special Jounin'), state='readonly', width=14)
+        self.exam_kind_choice = ttk.Combobox(exam, textvariable=self.exam_kind, values=('Chunin', 'Jounin', 'Special Jounin', 'Senior Ninja Tutor'), state='readonly', width=18)
         self.exam_kind_choice.grid(row=0, column=1, padx=(8, 16))
         self.exam_kind_choice.bind('<<ComboboxSelected>>', lambda event: self.render_exam_stages())
         ttk.Label(exam, text='Stage').grid(row=0, column=2, sticky='w')
@@ -362,27 +375,61 @@ class MissionApp:
         self.choose_mission(*next((row for row in preferred if row[0]['id'] == selected_id),
                                  next(iter(preferred), (None, ''))))
 
-    def auto_start_mission(self):
-        """After login: run the last grade-A level-60 mission Until Stop."""
+    def start_pipeline(self):
+        """TP (premium slots skipped) -> Auto Eudemon up to Lv 80 -> grade-A Lv 60 Until Stop."""
         if not self.game or self.busy:
             return
-        candidates = [m for m in self.game.missions
-                      if str(m.get('grade', '')).upper() == 'A' and str(m.get('level')) == '60']
-        if not candidates:
-            self.status.set('Mission grade A level 60 tidak ada di katalog; pilih manual lalu Start.')
-            self.load_hunt_targets()
-            return
-        mission = candidates[-1]
-        blocked = self.game.reason(mission)
-        self.grade.set('A')
-        self.refresh_missions(prefer_ready=True)
-        self.choose_mission(mission, blocked)
-        if blocked:
-            self.status.set(f'Auto Start dilewati: {mission["name"]} · {blocked}')
-            return
+        game = self.game
+        tp = tp_missions(game.missions, game.daily_done)
+        mission = pick_a60(game.missions)
+        blocked = game.reason(mission) if mission else 'Mission grade A level 60 tidak ada di katalog'
+        if mission and not blocked:
+            self.grade.set('A')
+            self.refresh_missions(prefer_ready=True)
+            self.choose_mission(mission, blocked)
         self.mode.set('until')
-        self.status.set(f'Auto Start: {mission["name"]} (grade A · Lv 60) · Until Stop.')
-        self.start()
+        steps = []
+        if tp:
+            steps.append(f'{len(tp)} misi TP')
+        steps.append('Auto Eudemon s/d Lv 80')
+        if mission and not blocked:
+            steps.append(f"{mission['name']} (A Lv 60) Until Stop")
+        self.stop_event.clear()
+        self.running = True
+        self.status.set('Urutan otomatis: ' + ' → '.join(steps) + '...')
+        target = mission if mission and not blocked else None
+
+        def operation():
+            emit = lambda kind, data: self.events.put((kind, data))
+            result = {'tp': 0, 'eudemon': 0, 'mission': 0, 'stopped': False}
+            for row in tp:
+                if self.stop_event.is_set():
+                    break
+                emit('status', f"TP: {row['name']} (Lv {row['level']})...")
+                try:
+                    summary = run_loop(self.game, row, 1, self.stop_event, emit, missions=[])
+                except ValueError as error:
+                    if not self.game.usable:
+                        raise
+                    emit('status', f"TP {row['name']} dilewati: {error}")
+                    continue
+                result['tp'] += summary.get('completed', 0)
+            if not self.stop_event.is_set():
+                emit('status', 'Tahap TP selesai. Mulai Auto Eudemon sampai Lv 80...')
+                try:
+                    hunt = eudemon_auto(self.game, self.stop_event, emit, max_level=80, wait_reset=False)
+                    result['eudemon'] = hunt.get('completed', 0)
+                except ValueError as error:
+                    if not self.game.usable:
+                        raise
+                    emit('status', f"Auto Eudemon berhenti: {error}")
+            if not self.stop_event.is_set() and target is not None:
+                emit('status', f"Auto Eudemon selesai. Lanjut {target['name']} Until Stop...")
+                result['mission'] = run_loop(self.game, target, None, self.stop_event, emit).get('completed', 0)
+            result['stopped'] = self.stop_event.is_set()
+            return result
+
+        self.launch(operation, 'pipeline_done')
 
     def choose_mission(self, mission, blocked):
         self.selected = mission if not blocked else None
@@ -421,12 +468,10 @@ class MissionApp:
         def operation():
             return self.loop_runner(self.game, mission, count, self.stop_event,
                                     lambda kind, data: self.events.put((kind, data)), missions=alternatives)
-        # Until Stop continues with the same mission after an automatic re-login.
-        self._resume = {'operation': operation, 'event': 'finished'} if count is None else None
         self.launch(operation, 'finished')
 
     def render_exam_stages(self):
-        total = 13 if self.exam_kind.get() == 'Special Jounin' else 5
+        total = {'Special Jounin': 13, 'Senior Ninja Tutor': 6}.get(self.exam_kind.get(), 5)
         self.exam_stage_choice.configure(values=[f'Stage {i}' for i in range(1, total + 1)])
         if int(self.exam_stage.get().split()[-1]) > total:
             self.exam_stage.set(f'Stage {total}')
@@ -435,7 +480,8 @@ class MissionApp:
     def auto_exam(self):
         if self.busy or not self.game:
             return
-        exam = {'Chunin': 'chunin', 'Jounin': 'jounin', 'Special Jounin': 'special'}[self.exam_kind.get()]
+        exam = {'Chunin': 'chunin', 'Jounin': 'jounin', 'Special Jounin': 'special',
+                'Senior Ninja Tutor': 'tutor'}[self.exam_kind.get()]
         try:
             stage = int(self.exam_stage.get().split()[-1])
         except ValueError:
@@ -657,7 +703,7 @@ class MissionApp:
                     if self._resume:
                         self.resume_after_login()
                     else:
-                        self.auto_start_mission()
+                        self.start_pipeline()
                 elif kind == 'exam_done':
                     self.render_profile(prefer_ready=True)
                     name = exam_name(data['exam'])
@@ -682,6 +728,12 @@ class MissionApp:
                     else:
                         message = 'Auto Eudemon berhenti tanpa berburu; lihat status terakhir.'
                     self.status.set(message)
+                elif kind == 'pipeline_done':
+                    self.render_profile()
+                    if data.get('stopped'):
+                        self.status.set(f"Pipeline dihentikan · TP {data['tp']} · Eudemon {data['eudemon']} · Misi {data['mission']} clear.")
+                    else:
+                        self.status.set(f"Pipeline selesai · TP {data['tp']} · Eudemon {data['eudemon']} · Misi {data['mission']} clear.")
                 elif kind == 'hunt_done':
                     self.render_profile()
                     if data['completed']:

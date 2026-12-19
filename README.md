@@ -9,9 +9,19 @@ Login, pemilihan karakter dan **mission loop API sudah berjalan tanpa browser at
 5. Pilih **Sekali (1x)** (untuk mission berjatah seperti TP), **Loop 3x**, **Loop 10x**, atau **Until Stop**, lalu klik **Start**. Jika pengecekan ulang menghalangi Start, alasan tampil di status. Login tidak memulai mission otomatis. Pada mode **Until Stop**, jika server menolak memberi kode battle, runner mencoba lagi 2 kali dengan jeda 8 detik (Stop tetap bisa membatalkan jeda), lalu pindah ke misi lain di kategori yang sama. Khusus misi **TP**, penolakan server langsung menghentikan runner tanpa retry dan tanpa pindah misi (jatahnya terbatas). Khusus balasan **429 (rate limit)**, runner tidak berpindah misi: ia menunggu 60 detik, lalu 120, 240, 480, maksimal 600 detik, dan terus mencoba misi yang sama sampai berhasil atau Anda menekan **Stop**. Saat kena 429, runner tidak mengirim permintaan profil tambahan (permintaan itu juga akan kena limit). 429 pada permintaan yang aman diulang (Start, baca profil, status hunting) dianggap throttle, **bukan sesi mati** — jadi bot menunggu, bukan login ulang. 429 pada Finish tetap dianggap hasil belum pasti dan runner dikunci. Antar clear ada jeda **5 detik** (ubah dengan environment `NH_MISSION_GAP`) supaya run panjang tidak menabrak limit; waktu tunggu 429 tetap dipakai.
 6. Klik **Stop** untuk berhenti setelah mission aktif serta verifikasi server selesai. Menutup jendela saat operasi aktif juga menunggu penyelesaiannya.
 
-### Auto Start setelah login
+### Urutan otomatis setelah login
 
-Setelah login berhasil (dan setiap kali login ulang otomatis), aplikasi langsung memilih **misi grade A level 60 terakhir** di katalog lalu menjalankannya dengan mode **Until Stop** — tanpa klik Start. Kalau misi itu sedang terkunci (mis. TP sudah selesai hari ini atau level karakter belum cukup), bot menulis alasannya dan tidak memaksa start. Mode/jeda tetap bisa diubah manual; **Until Stop** yang berjalan juga dilanjutkan setelah sesi pulih.
+Setelah login (dan setiap login ulang otomatis) bot menjalankan urutan ini sendiri:
+
+1. **Misi TP** yang belum selesai hari ini, urut katalog 1,3,1,3 — slot ke-2 di setiap kelompok tiga (Loot Gathering 2 / Forest Campers 2) khusus premium, jadi dilewati.
+2. **Auto Eudemon sampai Lv 80** (boss di atas 80 dilewati; kalau semua jatah 0x, tahap ini selesai tanpa menunggu reset).
+3. **Until Stop misi grade A level 60 terakhir** di katalog.
+
+Perhitungan "hari" memakai jam perangkat: reset harian dianggap pukul **14:00 lokal** (`NH_RESET_HOUR` untuk mengubah). Sebelum 14:00 status clear masih milik hari sebelumnya, jadi TP tidak dijalankan ulang. Karena itu, setelah relogin bot membaca jam dulu: TP masih tersedia → TP → Eudemon → misi A Lv 60; TP sudah clear → langsung misi A Lv 60 Until Stop. Stop kapan pun menghentikan seluruh urutan.
+
+### Exam Senior Ninja Tutor (Lv 80)
+
+Auto Exam punya pilihan **Senior Ninja Tutor** (6 stage, 13 chapter). Datanya mengikuti klien resmi: `getData`/`startStage` memakai urutan argumen `char_id, session`, chapter diambil dari data server, `finishStage` mengirim `[char_id, session, chapter, []]` dengan id 25,27,29,31,33,35, dan gelar diambil lewat `promoteToNinjaTutor` setelah chapter 12 selesai. Belum diuji live.
 
 ### Sesi, login ulang, dan log
 
